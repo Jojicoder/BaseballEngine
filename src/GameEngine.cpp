@@ -1688,6 +1688,12 @@ Player GameEngine::effectivePitcher() const {
         p.pitchingStuff    = std::max(1, static_cast<int>(p.pitchingStuff    * f));
     }
 
+    // Relievers throw harder because they only face a few batters.
+    if (p.pitcherRole != PitcherRole::Starter) {
+        p.pitchingVelocity += 6;
+        p.pitchingStuff    += 9;
+    }
+
     // 2. 試合内疲労補正 (fatigue) — stamina 超過分を差し引く
     const int count = currentPitcherPitchCount();
     const double penalty = std::max(0.0, static_cast<double>(count - p.pitchingStamina));

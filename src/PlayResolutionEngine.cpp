@@ -328,7 +328,7 @@ FieldingAttempt evaluateFielding(const DefenseAlignment& defense,
 
 double grounderDifficulty(const BattedBall& ball) {
     // High EV → harder spin, faster approach, trickier hops
-    double d = std::clamp((ball.exitVelocity - 80.0) / 35.0, 0.0, 1.0) * 0.55 + 0.08;
+    double d = std::clamp((ball.exitVelocity - 89.0) / 35.0, 0.0, 1.0) * 0.55 + 0.08;
     return std::clamp(d, 0.0, 1.0);
 }
 
@@ -345,7 +345,7 @@ double groundBallOutProb(const BattedBall& ball, const FieldingAttempt& attempt,
     else if (absSpray < 33.0)  base = 0.570; // corner IF zone
     else                        base = 0.425; // extreme pull: down the line
     // Hard-hit penalty: EV 82→110 reduces out rate by up to 0.30
-    const double evPenalty  = std::clamp((ball.exitVelocity - 82.0) / 28.0 * 0.30, 0.0, 0.30);
+    const double evPenalty  = std::clamp((ball.exitVelocity - 91.0) / 28.0 * 0.30, 0.0, 0.30);
     // Slow roller bonus: roll speed < 30 ft/s → fielder has more time but tricky hops.
     // Very slow (< 15 ft/s) is hardest to field fast enough for out, but batter speed matters.
     const double slowBonus  = rollSpeed > 0.0
@@ -360,7 +360,7 @@ double groundBallOutProb(const BattedBall& ball, const FieldingAttempt& attempt,
 
 double flyDifficulty(const BattedBall& ball) {
     double d = 0.0;
-    d += std::clamp((ball.exitVelocity - 80.0) / 35.0, 0.0, 1.0) * 0.30;
+    d += std::clamp((ball.exitVelocity - 89.0) / 35.0, 0.0, 1.0) * 0.30;
     // Line drive (5-22°): hardest to read and time
     if      (ball.launchAngle >= 5.0  && ball.launchAngle < 22.0) d += 0.30;
     else if (ball.launchAngle >= 22.0 && ball.launchAngle < 32.0) d += 0.08;
@@ -718,7 +718,7 @@ PlayResolution PlayResolutionEngine::resolve(const BattedBall& ball,
         // Longer hang → fielder has more time to get a read and sprint
         const double hangBonus  = std::clamp((ball.hangTime - 1.2) / 3.2, 0.0, 0.22);
         // Hard contact → harder to read trajectory off the bat
-        const double evPenalty  = std::clamp((ball.exitVelocity - 80.0) / 44.0 * 0.18, 0.0, 0.18);
+        const double evPenalty  = std::clamp((ball.exitVelocity - 89.0) / 44.0 * 0.18, 0.0, 0.18);
         const double fieldBonus = (mi.fielding - 0.83) * 0.22;
         const double catchP     = std::clamp(distFactor + hangBonus - evPenalty + fieldBonus,
                                              0.0, 0.74);

@@ -295,7 +295,8 @@ Pitch PitchEngine::generate(const Player& pitcher, const Player& batter,
     const double behindInCount = count.balls >= 3 ? 0.07 : 0.0;
     const double aheadInCount  = count.strikes >= 2 ? 0.10 : 0.0;
     // commandSpread: distance from target that command noise can reach.
-    const double commandSpread = clamp(0.60 - control * 0.22 - behindInCount + aheadInCount, 0.26, 0.90);
+    const double commandSpread = clamp(0.715 - control * 0.22
+        - (pitcher.pitchingControl - 62) / 50.0 * 0.45 - behindInCount + aheadInCount, 0.20, 1.10);
 
     auto [tx, tz] = intentTarget(best.intent, awayDir);
     pitch.locationX = clamp(tx + random.real(-commandSpread, commandSpread), -2.0, 2.0);

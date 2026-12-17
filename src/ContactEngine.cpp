@@ -10,6 +10,8 @@ double clamp(double value, double min, double max) {
     return std::max(min, std::min(value, max));
 }
 
+constexpr double kAveragePitching = 62.0;  // typical roster rating
+
 } // namespace
 
 ContactResult ContactEngine::resolve(const Player& batter,
@@ -53,7 +55,14 @@ ContactResult ContactEngine::resolve(const Player& batter,
     result.isUnderBall = result.verticalBatError > 0.52;
 
     const double protectBonus = count.strikes >= 2 ? 0.13 : 0.0;
-    const double contactChance = clamp(0.845 + contact * 0.30 - stuff * 0.10 - pitch.pitchQuality * 0.10
+    const double outOfZone = std::max(0.0, std::max(std::abs(pitch.locationX) - 0.83,
+                                                    std::abs(pitch.locationZ - 2.525) - 0.975));
+    // Stuff and velocity decide how often a swing misses, so strikeout arms stand out.
+    const double pStuff = (pitcher.pitchingStuff - kAveragePitching) / 50.0;
+    const double pVelocity = (pitcher.pitchingVelocity - kAveragePitching) / 50.0;
+    const double contactChance = clamp(0.72 - pStuff * 0.20 - pVelocity * 0.11
+                                           - (outOfZone > 0.0 ? 0.18 : 0.0)
+                                           + contact * 0.19 - stuff * 0.10 - pitch.pitchQuality * 0.10
                                            + swing.contactIntent * 0.16 + result.timingQuality * 0.16
                                            - locationError + protectBonus + handednessContactAdj,
                                        0.11,
@@ -63,7 +72,7 @@ ContactResult ContactEngine::resolve(const Player& batter,
         return result;
     }
 
-    const double inPlayChance = clamp(0.43 + result.barrelAccuracy * 0.25 + result.timingQuality * 0.13
+    const double inPlayChance = clamp(0.34 + result.barrelAccuracy * 0.25 + result.timingQuality * 0.13
                                           + swing.swingQuality * 0.08 - pitch.pitchQuality * 0.10,
                                       0.16,
                                       0.82);
@@ -134,7 +143,9 @@ ContactResult ContactEngine::resolve(const Player& batter,
     // mis-converted to ground balls and losing their HR trajectory.
     // Barrel rate is the main HR/SLG tail lever. Compress the power slope so
     // elite hitters remain dangerous without dominating long-run leaderboards.
-    const double barrelChance = clamp((contactQuality - 0.60) * 1.45 + power * 0.20, 0.0, 0.40);
+    const double barrelChance = clamp((contactQuality - 0.60) * 1.45 + power * 0.20
+                                        - (pitcher.pitchingStuff + pitcher.pitchingControl - 2 * kAveragePitching) * 0.0025,
+                                        0.0, 0.40);
     const bool isBarrel = result.barrelAccuracy > 0.44 && contactQuality > 0.61
                           && input.exitVelocity >= 76.0 && random.chance(barrelChance);
     if (isBarrel) {
@@ -209,6 +220,9 @@ ContactResult ContactEngine::resolve(const Player& batter,
         input.launchAngle  = random.real(42.0, 58.0);
         input.exitVelocity = clamp(input.exitVelocity - random.real(4.0, 10.0), 45.0, 108.0);
     }
+    // Measured exit velocity: lift weak contact, leave the hardest balls alone.
+    input.exitVelocity += 0.4 * std::max(0.0, 103.0 - input.exitVelocity);
+
     // RHB: early timing → pull to LEFT field (negative x). LHB: pull to RIGHT (positive x).
     // timingError is negative when early, so RHB needs positive multiplier and LHB needs negative.
     // swingPlaneAngle: positive = pull-side bat path; converted to spray direction by handedness.

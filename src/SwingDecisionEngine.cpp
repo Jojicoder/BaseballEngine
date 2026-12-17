@@ -33,9 +33,8 @@ SwingDecision SwingDecisionEngine::decide(const Player& batter, const Pitch& pit
                          || (pitcherHand == ThrowingHand::Left  && batter.battingSide == BattingSide::Left);
     const double handednessChase = sameHanded ? 0.07 : -0.06;
 
-    // Lower chase baseline keeps walk rate and OBP in a modern league-average band
-    // without changing strikeout/contact physics.
-    double probability = zone ? 0.43 : (chase ? 0.105 : 0.032);
+    // Swing rates near MLB: about two thirds of strikes and a quarter of balls.
+    double probability = zone ? 0.66 : (chase ? 0.29 : 0.08);
     probability += contact * 0.09;
     probability -= eye * (zone ? 0.03 : 0.22);
     // 2-strike plate protection: high-contact batters expand their zone more when
@@ -44,7 +43,7 @@ SwingDecision SwingDecisionEngine::decide(const Player& batter, const Pitch& pit
     const double strikeProtect = count.strikes >= 2
         ? std::clamp(contact * 0.08 + 0.04, 0.02, 0.11) : 0.0;
     probability += count.strikes >= 2 ? (zone ? 0.18 : strikeProtect) : 0.0;
-    probability -= count.balls >= 3 ? (zone ? 0.16 : 0.42) : 0.0;
+    probability -= count.balls >= 3 ? (zone ? 0.14 : 0.33) : 0.0;
     probability += pitch.pitchQuality > 0.72 ? -0.06 : 0.0;
     if (chase) probability += handednessChase;
     // chaseRate: high = swings more at off-zone, low = lays off

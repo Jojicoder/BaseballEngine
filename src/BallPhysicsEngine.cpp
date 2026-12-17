@@ -26,7 +26,7 @@ struct PhysicsState {
 struct BallConfig {
     double mass = 0.145;
     double radius = 0.037;
-    double dragCoefficient = 0.40;
+    double dragCoefficient = 0.457;
     double airDensity = 1.225;
     double windX = 0.0;  // m/s, positive = toward RF (+x field direction)
     double windY = 0.0;  // m/s, positive = toward CF (+y field direction)
