@@ -712,6 +712,61 @@ void testRetirements() {
     }
 }
 
+// Full games must never break basic rules.
+void testGamesKeepBaseAndOutInvariants() {
+    const auto teams = joji::allTeams();
+    int tooManyOuts = 0;
+    int batterAlreadyOnBase = 0;
+    int runnersNotAccountedFor = 0;
+    for (std::uint32_t seed = 1; seed <= 600; ++seed) {
+        joji::GameEngine engine(teams[seed % teams.size()], teams[(seed * 7 + 1) % teams.size()],
+                                joji::Random{std::optional<std::uint32_t>{seed}});
+        while (!engine.isComplete()) {
+            engine.settleHalfInningIfNeeded();
+            const auto before = engine.state();
+            const auto play = engine.simulateNextPlay();
+            if (!play) break;
+            const auto after = engine.state();
+            if (after.outs > 3) ++tooManyOuts;
+            int runnersBefore = 0;
+            int runnersAfter = 0;
+            for (const auto& base : before.bases) {
+                if (!base) continue;
+                ++runnersBefore;
+                if (*base == play->batterName) ++batterAlreadyOnBase;
+            }
+            for (const auto& base : after.bases) runnersAfter += base.has_value();
+            const int runs = (after.awayScore + after.homeScore) - (before.awayScore + before.homeScore);
+            if (after.outs < 3
+                && runnersBefore + 1 != runnersAfter + runs + (after.outs - before.outs)) {
+                ++runnersNotAccountedFor;
+            }
+        }
+    }
+    CHECK(tooManyOuts == 0);
+    CHECK(batterAlreadyOnBase == 0);
+    CHECK(runnersNotAccountedFor == 0);
+}
+
+// The pitch-by-pitch mode has its own handling of uncaught fouls.
+void testPitchByPitchGamesFinish() {
+    const auto teams = joji::allTeams();
+    int tooManyOuts = 0;
+    int unfinished = 0;
+    for (std::uint32_t seed = 1; seed <= 100; ++seed) {
+        joji::GameEngine engine(teams[seed % teams.size()], teams[(seed * 7 + 1) % teams.size()],
+                                joji::Random{std::optional<std::uint32_t>{seed}});
+        for (int step = 0; step < 5000 && !engine.isComplete(); ++step) {
+            if (engine.hasPendingAtBatResult()) engine.applyPendingAtBatResult();
+            else engine.simulateNextPitch();
+            if (engine.state().outs > 3) ++tooManyOuts;
+        }
+        if (!engine.isComplete()) ++unfinished;
+    }
+    CHECK(tooManyOuts == 0);
+    CHECK(unfinished == 0);
+}
+
 } // namespace
 
 int main() {
@@ -735,6 +790,8 @@ int main() {
     testRetirements();
     testRookiesDevelopTowardPotential();
     testSeasonRostersFollowTheDraft();
+    testGamesKeepBaseAndOutInvariants();
+    testPitchByPitchGamesFinish();
     joji_tests::testJsonSyntaxChecker();
 
     if (joji_tests::failures > 0) {

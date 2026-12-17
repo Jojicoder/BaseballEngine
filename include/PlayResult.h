@@ -137,6 +137,8 @@ struct PlayResult {
     std::vector<TagPlay> tagPlays;
     std::vector<std::string> events;
     bool infieldFly = false;
+    // Uncaught foul ball: nothing happens to the game state, the at-bat goes on.
+    bool deadFoul = false;
 };
 
 struct GameLog {

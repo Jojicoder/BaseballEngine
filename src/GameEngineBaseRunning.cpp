@@ -212,7 +212,8 @@ void GameEngine::checkStolenBase() {
                 for (auto& p : pitchingPlayerStats()) if (p.position == Position::Catcher) { p.caughtStealing++; break; }
             }
             if (state_.outs < 3) {
-                if (trailSuccess) {
+                // The defense only gets one runner on a double steal.
+                if (trailSuccess || !leadSuccess) {
                     battingBoxScore().stolenBases++;
                     state_.bases[0].reset();
                     state_.bases[1] = r1;
