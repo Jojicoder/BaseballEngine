@@ -31,6 +31,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -508,6 +510,98 @@ void applyRestDays(joji::Team& team, uint32_t salt, std::vector<std::string>& un
     }
 }
 
+// ── Day form ────────────────────────────────────────────────────────────────
+//
+// Each player rides a slow wave (a new level about every ten days, different for
+// every player) plus a little day-to-day noise.  It depends only on the player's
+// name and the date, so any game can be re-simulated on its own.
+constexpr int kFormWaveDays = 10;
+constexpr double kFormWaveSize = 0.08;
+constexpr double kFormDailySize = 0.02;
+
+// Uniform in [-1, 1), the same on every platform.
+double formNoise(const std::string& key) {
+    std::uint64_t h = 1469598103934665603ull;  // FNV-1a
+    for (const unsigned char c : key) h = (h ^ c) * 1099511628211ull;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    return static_cast<double>(h >> 11) / static_cast<double>(1ull << 52) - 1.0;
+}
+
+// Days since 1970-01-01 for "YYYY-MM-DD".
+int dayNumber(const std::string& date) {
+    int y = std::stoi(date.substr(0, 4));
+    const int m = std::stoi(date.substr(5, 2));
+    const int d = std::stoi(date.substr(8, 2));
+    y -= m <= 2;
+    const int era = y / 400;
+    const int yoe = y - era * 400;
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+double formOn(const std::string& player, const char* kind, int day) {
+    const std::string key = player + '|' + kind + '|';
+    const int shifted = day + static_cast<int>((formNoise(key + "phase") + 1.0) * 500.0);
+    const int wave = shifted / kFormWaveDays;
+    const double t = static_cast<double>(shifted % kFormWaveDays) / kFormWaveDays;
+    const double level = formNoise(key + std::to_string(wave)) * (1.0 - t)
+                       + formNoise(key + std::to_string(wave + 1)) * t;
+    return 1.0 + level * kFormWaveSize + formNoise(key + "d" + std::to_string(day)) * kFormDailySize;
+}
+
+using FormMap = std::map<std::string, joji::PlayerGameForm>;
+
+FormMap dayForms(const joji::Team& away, const joji::Team& home, const std::string& date) {
+    FormMap forms;
+    const int day = dayNumber(date);
+    for (const joji::Team* team : {&away, &home}) {
+        for (const auto* group : {&team->lineup(), &team->bench(), &team->rotation(), &team->bullpen()}) {
+            for (const auto& p : *group) {
+                forms[p.name] = {formOn(p.name, "bat", day), formOn(p.name, "pitch", day),
+                                 formOn(p.name, "field", day)};
+            }
+        }
+    }
+    return forms;
+}
+
+// Who was available at first pitch, with each one's form in percent above or below normal.
+std::string teamFormJson(const joji::Team& team,
+                         const FormMap& forms,
+                         const std::vector<std::string>& unavailableRelievers) {
+    std::ostringstream out;
+    auto entry = [&](const joji::Player& p, bool pitcher, bool& first) {
+        const auto& form = forms.at(p.name);
+        const double value = pitcher ? form.pitchingForm : form.battingForm;
+        out << (first ? "" : ",") << "{\"name\":" << joji::jsonString(p.name)
+            << ",\"form\":" << std::lround((value - 1.0) * 100.0) << "}";
+        first = false;
+    };
+
+    bool first = true;
+    out << "{\"lineup\":[";
+    for (const auto& p : team.lineup()) entry(p, false, first);
+    out << "],\"bench\":[";
+    first = true;
+    for (const auto& p : team.bench()) {
+        const bool starting = std::any_of(team.lineup().begin(), team.lineup().end(),
+                                          [&](const joji::Player& s) { return s.name == p.name; });
+        if (!starting) entry(p, false, first);
+    }
+    out << "],\"pitchers\":[";
+    first = true;
+    entry(team.starter(), true, first);
+    for (const auto& p : team.bullpen()) {
+        const bool tired = std::find(unavailableRelievers.begin(), unavailableRelievers.end(), p.name)
+                           != unavailableRelievers.end();
+        if (!tired) entry(p, true, first);
+    }
+    out << "]}";
+    return out.str();
+}
+
 GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                         int awayIdx,
                         int homeIdx,
@@ -535,6 +629,14 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                             joji::GameRules{}, homeTeam.homeBallpark());
     engine.setFastMode(false);
     for (const auto& name : unavailableRelievers) engine.markRelieverUnavailable(name);
+    // Exhibition games have no date and keep the engine's random form.
+    std::string formJson;
+    if (date.size() >= 10) {
+        const FormMap forms = dayForms(awayTeam, homeTeam, date);
+        engine.setGameForms(forms);
+        formJson = "{\"away\":" + teamFormJson(awayTeam, forms, unavailableRelievers)
+                 + ",\"home\":" + teamFormJson(homeTeam, forms, unavailableRelievers) + "}";
+    }
     joji::BallPhysicsEngine physics;
 
     std::vector<std::string> events;
@@ -817,6 +919,7 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     out << "  \"winPitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "win") << ",\n";
     out << "  \"lossPitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "loss") << ",\n";
     out << "  \"savePitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "save") << ",\n";
+    if (!formJson.empty()) out << "  \"form\":" << formJson << ",\n";
     out << "  \"boxScore\":{\n";
     out << "    \"batters\":";
     out << "[";

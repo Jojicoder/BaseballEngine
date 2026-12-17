@@ -64,6 +64,8 @@ public:
     void markRelieverUnavailable(const std::string& name);
     // Hot/Cold ストリーク: player name → contact 補正値 (-5〜+5)
     void setStreakMap(std::map<std::string, double> streaks);
+    // Replaces the random day form for the players named (call before the first play).
+    void setGameForms(const std::map<std::string, PlayerGameForm>& forms);
     // Fast mode: double physics timestep + skip trajectory recording (season sim only)
     void setFastMode(bool fast) { fastMode_ = fast; }
 

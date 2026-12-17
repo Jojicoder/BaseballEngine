@@ -1574,6 +1574,10 @@ void GameEngine::generateGameForms() {
         for (const auto& p : team.get().lineup())  gameforms_[p.name] = genForm();
         gameforms_[team.get().starter().name]      = genForm();
         for (const auto& p : team.get().bullpen()) gameforms_[p.name] = genForm();
+        // Starters listed on the bench too already have their form above.
+        for (const auto& p : team.get().bench()) {
+            if (gameforms_.find(p.name) == gameforms_.end()) gameforms_[p.name] = genForm();
+        }
     }
 }
 
@@ -1763,6 +1767,12 @@ void GameEngine::markRelieverUnavailable(const std::string& name) {
     };
     mark(awayTeam_, awayBullpenUsed_);
     mark(homeTeam_, homeBullpenUsed_);
+}
+
+void GameEngine::setGameForms(const std::map<std::string, PlayerGameForm>& forms) {
+    for (const auto& [name, form] : forms) gameforms_[name] = form;
+    awayDefense_ = buildDefenseAlignment(awayTeam_, currentAwayPitcher_, gameforms_);
+    homeDefense_ = buildDefenseAlignment(homeTeam_, currentHomePitcher_, gameforms_);
 }
 
 void GameEngine::setStreakMap(std::map<std::string, double> m) {
