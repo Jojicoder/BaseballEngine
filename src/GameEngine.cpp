@@ -873,7 +873,9 @@ void Team::sendPinchRunner(std::size_t benchIndex, std::size_t lineupIndex) {
 
 static std::vector<PlayerBoxScore> initPlayerStats(const Team& team) {
     std::vector<PlayerBoxScore> stats;
-    stats.reserve(team.lineup().size());
+    // Room for everyone who can come off the bench: rows are added mid-game and
+    // pointers to existing rows must stay valid.
+    stats.reserve(team.lineup().size() + team.bench().size() + 8);
     for (const auto& p : team.lineup()) {
         PlayerBoxScore pbs;
         pbs.name = p.name;
@@ -2098,6 +2100,31 @@ TeamBoxScore& GameEngine::pitchingBoxScore() {
     return state_.isTop ? homeBoxScore_ : awayBoxScore_;
 }
 
+PlayerBoxScore* GameEngine::batterStatsFor(const std::string& name) {
+    auto& stats = battingPlayerStats();
+    for (auto& p : stats) {
+        if (p.name == name) return &p;
+    }
+    const Team& team = battingTeam();
+    const Player* player = nullptr;
+    for (const auto& p : team.lineup()) {
+        if (p.name == name) { player = &p; break; }
+    }
+    if (!player) {
+        for (const auto& p : team.bench()) {
+            if (p.name == name) { player = &p; break; }
+        }
+    }
+    if (!player) return nullptr;
+    PlayerBoxScore pbs;
+    pbs.name = player->name;
+    pbs.position = player->position;
+    pbs.age = player->age;
+    pbs.jerseyNumber = player->jerseyNumber;
+    stats.push_back(pbs);
+    return &stats.back();
+}
+
 std::vector<PlayerBoxScore>& GameEngine::pitchingPlayerStats() {
     return state_.isTop ? homePlayerStats_ : awayPlayerStats_;
 }
@@ -2136,7 +2163,12 @@ bool GameEngine::isWalkOffState() const {
 
 void GameEngine::initHalfInning() {
     if (rules_.useExtraInningTiebreaker && state_.inning >= rules_.tiebreakerStartInning) {
-        state_.bases[1] = "Automatic Runner";
+        // The batter before the leadoff man starts on second, as in the real rule,
+        // so the run and the stats go to a player on the roster.
+        const auto& order = battingTeam().lineup();
+        const std::size_t n = order.size();
+        const std::size_t previous = (static_cast<std::size_t>(battingTeam().currentBattingIndex()) + n - 1) % n;
+        state_.bases[1] = order[previous].name;
     }
 
     // キャッチャーフレーミング補正: 守備側捕手の fielding に基づいてゾーン幅を微調整
@@ -2397,14 +2429,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
     const auto basesBeforePlay = state_.bases;
 
     // Find the batter's individual stats entry.
-    auto& playerStats = battingPlayerStats();
-    PlayerBoxScore* batter = nullptr;
-    for (auto& p : playerStats) {
-        if (p.name == result.batterName) {
-            batter = &p;
-            break;
-        }
-    }
+    PlayerBoxScore* batter = batterStatsFor(result.batterName);
 
     if (result.infieldFly) {
         battingBoxScore().infieldFlies += 1;

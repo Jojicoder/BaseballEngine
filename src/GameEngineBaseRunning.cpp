@@ -32,6 +32,7 @@ void GameEngine::advanceAllRunnersOneBase(const std::string& reason) {
         noteRunScored();
         currentHalfInningRuns_ += 1;
         currentPitcherRunsAllowed() += 1;
+        if (PlayerBoxScore* scorer = batterStatsFor(runner)) scorer->runs++;
         logs_.push_back(GameLog{state_.inning, state_.isTop, runner + " scores on " + reason + "."});
     }
     state_.bases[2] = state_.bases[1];
@@ -319,12 +320,7 @@ void GameEngine::scoreRunner(PlayResult& result, const std::string& runnerName) 
     currentPitcherRunsAllowed() += 1;
     result.events.push_back(runnerName + " scores.");
 
-    for (auto& p : battingPlayerStats()) {
-        if (p.name == runnerName) {
-            p.runs++;
-            break;
-        }
-    }
+    if (PlayerBoxScore* scorer = batterStatsFor(runnerName)) scorer->runs++;
 
     PitcherSitTracker& sit = currentSit();
     auto it = std::find(sit.inheritedRunners.begin(), sit.inheritedRunners.end(), runnerName);

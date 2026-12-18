@@ -145,6 +145,10 @@ private:
     TeamBoxScore& mutableAwayBoxScore();
     TeamBoxScore& mutableHomeBoxScore();
     std::vector<PlayerBoxScore>& battingPlayerStats();
+    // The batting team's stats row for a player, added on the spot if he came
+    // into the game after the first pitch. nullptr for someone who is not on the
+    // roster (the automatic runner).
+    PlayerBoxScore* batterStatsFor(const std::string& name);
     TeamBoxScore& pitchingBoxScore();
     std::vector<PlayerBoxScore>& pitchingPlayerStats();
     const DefenseAlignment& pitchingDefenseAlignment() const;
