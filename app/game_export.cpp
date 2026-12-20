@@ -678,6 +678,30 @@ std::string traitsJson(const joji::GameEngine& engine, const joji::Team& away, c
     return out.str();
 }
 
+// ── Injured list ────────────────────────────────────────────────────────────
+//
+// MLB's injured list has a ten-day minimum.  A player's stints for a season come from his
+// name alone (like form), so any single game can be simulated on its own: about half the
+// players miss one stretch of 10-60 days somewhere between late March and the end of
+// September, and a few miss a second.
+constexpr int kIlSeasonDays = 185;
+constexpr int kIlMinDays = 10;
+constexpr int kIlExtraDays = 50;
+
+bool onInjuredList(const std::string& name, int season, int day) {
+    const int opening = dayNumber(std::to_string(season) + "-03-28");
+    constexpr double chance[2] = {0.0, -0.7};  // formNoise is uniform on [-1, 1)
+    for (int stint = 0; stint < 2; ++stint) {
+        const std::string key = name + "|il|" + std::to_string(season) + "|" + std::to_string(stint);
+        if (formNoise(key) >= chance[stint]) continue;
+        const int start = opening + int((formNoise(key + "|start") + 1) / 2 * kIlSeasonDays);
+        const double u = (formNoise(key + "|days") + 1) / 2;
+        const int length = kIlMinDays + int(kIlExtraDays * u * u);
+        if (day >= start && day < start + length) return true;
+    }
+    return false;
+}
+
 GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                         int awayIdx,
                         int homeIdx,
@@ -696,6 +720,32 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     // From 2027: regulars sit out now and then and tired relievers are unavailable.
     // Decided from the game seed alone, so a game is still reproducible by itself.
     std::vector<std::string> unavailableRelievers;
+    // From 2027 a team plays with 26 active players; the 27th is in the minors and is called
+    // up only while someone on the roster is on the injured list.
+    const bool useIl = season >= 2027 && restDays && date.size() >= 10;
+    const int today = useIl ? dayNumber(date) : 0;
+    std::vector<std::string> onIl;
+    auto isOnIl = [&](const std::string& name) { return useIl && onInjuredList(name, season, today); };
+    if (useIl) {
+        for (auto* team : {&awayTeam, &homeTeam}) {
+            const std::size_t bench = team->bench().size();
+            int out = 0;
+            for (const auto& p : team->lineup()) if (isOnIl(p.name)) { onIl.push_back(p.name); ++out; }
+            for (const auto& p : team->rotation()) if (isOnIl(p.name)) { onIl.push_back(p.name); ++out; }
+            for (const auto& p : team->bullpen()) if (isOnIl(p.name)) {
+                onIl.push_back(p.name);
+                unavailableRelievers.push_back(p.name);
+                ++out;
+            }
+            for (std::size_t i = 0; i < bench; ++i) {
+                if (!isOnIl(team->bench()[i].name)) continue;
+                onIl.push_back(team->bench()[i].name);
+                team->markBenchUnavailable(i);
+                if (i + 1 < bench) ++out;
+            }
+            if (out == 0 && bench >= 5) team->markBenchUnavailable(bench - 1);
+        }
+    }
     if (restDays) {
         applyRestDays(awayTeam, seed ^ 0xA5A5A5A5u, unavailableRelievers);
         applyRestDays(homeTeam, seed ^ 0x5A5A5A5Au, unavailableRelievers);
@@ -709,10 +759,12 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
         rules.absChallenges = true;
     }
     std::vector<std::string> injured;
-    if (season >= 2028 && restDays) {
+    if (season >= 2027 && restDays) {
         // Independent calendar windows let incremental exports start on any date.
         const int day = dayNumber(date);
-        auto unavailable = [day](const std::string& name) {
+        auto unavailable = [day, season, &isOnIl](const std::string& name) {
+            if (isOnIl(name)) return true;
+            if (season < 2028) return false;
             const int phase = int((formNoise(name + "|phase") + 1) * 7);
             const int window = (day + phase) / 14;
             const auto key = name + "|injury|" + std::to_string(window);
@@ -735,15 +787,23 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
             for (std::size_t i = 0; i < team->lineup().size(); ++i) {
                 const auto& player = team->lineup()[i];
                 if (!unavailable(player.name)) continue;
-                for (std::size_t j = 0; j < team->bench().size(); ++j) {
-                    const auto& sub = team->bench()[j];
-                    if (team->usedBench()[j] || unavailable(sub.name)) continue;
-                    if (positionGroup(player.position) != PositionGroup::Other
-                        && positionGroup(player.position) != positionGroup(sub.position)) continue;
-                    injured.push_back(player.name);
-                    team->sendPinchHitter(j, i);
-                    break;
+                bool replaced = false;
+                // Same kind of player first; failing that, anyone who can stand in.
+                for (int pass = 0; pass < 2; ++pass) {
+                    bool done = false;
+                    for (std::size_t j = 0; j < team->bench().size() && !done; ++j) {
+                        const auto& sub = team->bench()[j];
+                        if (team->usedBench()[j] || unavailable(sub.name)) continue;
+                        if (pass == 0 && positionGroup(player.position) != PositionGroup::Other
+                            && positionGroup(player.position) != positionGroup(sub.position)) continue;
+                        injured.push_back(player.name);
+                        team->sendPinchHitter(j, i);
+                        done = true;
+                    }
+                    if (done) { replaced = true; break; }
                 }
+                // With the bench used up he plays on, so he is not reported as out.
+                if (!replaced) onIl.erase(std::remove(onIl.begin(), onIl.end(), player.name), onIl.end());
             }
             for (const auto& rp : team->bullpen()) {
                 if (!unavailable(rp.name)) continue;
@@ -752,7 +812,7 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
             }
         }
         const auto weather = homeTeam.name() + "|weather|" + date;
-        if (formNoise(weather) < -0.992)
+        if (season >= 2028 && formNoise(weather) < -0.992)
             rules.rainAfterInning = 5 + int(2 * (1 + formNoise(weather + "|start")));
     }
     joji::GameEngine engine(awayTeam, homeTeam, joji::Random{std::optional<uint32_t>{seed}},
@@ -1101,6 +1161,12 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     out << "  \"seed\":" << seed << ",\n";
     if (rules.rainAfterInning && engine.state().inning == rules.rainAfterInning)
         out << "  \"rainShortened\":true,\n";
+    if (!onIl.empty()) {
+        out << "  \"injuredList\":[";
+        for (std::size_t i = 0; i < onIl.size(); ++i)
+            out << (i ? "," : "") << joji::jsonString(onIl[i]);
+        out << "],\n";
+    }
     if (!injured.empty()) {
         out << "  \"injured\":[";
         for (std::size_t i = 0; i < injured.size(); ++i)
