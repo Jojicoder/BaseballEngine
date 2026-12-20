@@ -25,6 +25,7 @@
 #include "DraftEngine.h"
 #include "GameEngine.h"
 #include "JsonExporter.h"
+#include "PlayerStyle.h"
 #include "ProgressionEngine.h"
 #include "SeasonDates.h"
 #include "Teams.h"
@@ -602,6 +603,47 @@ std::string teamFormJson(const joji::Team& team,
     return out.str();
 }
 
+// How each player who appeared looks, keyed by name, for the replay (see PlayerStyle.h).
+//   "pitch": [arm, tempo, kick, stride]
+//   "bat":   [stance, crouch, hands, kick, swing, height, bulk]
+std::string stylesJson(const joji::GameEngine& engine, const joji::Team& away, const joji::Team& home) {
+    std::map<std::string, const joji::Player*> byName;
+    for (const joji::Team* team : {&away, &home}) {
+        for (const auto* group : {&team->lineup(), &team->bench(), &team->rotation(), &team->bullpen()}) {
+            for (const auto& p : *group) byName.emplace(p.name, &p);
+        }
+        byName.emplace(team->starter().name, &team->starter());
+    }
+    std::map<std::string, std::pair<bool, bool>> appeared;  // batted, pitched
+    for (const auto* stats : {&engine.awayPlayerStats(), &engine.homePlayerStats()}) {
+        for (const auto& b : *stats) appeared[b.name].first = true;
+    }
+    for (const auto* stats : {&engine.awayPitcherStats(), &engine.homePitcherStats()}) {
+        for (const auto& b : *stats) appeared[b.name].second = true;
+    }
+    std::ostringstream out;
+    out << "{";
+    bool first = true;
+    for (const auto& [name, kinds] : appeared) {
+        const auto found = byName.find(name);
+        if (found == byName.end()) continue;
+        out << (first ? "" : ",") << joji::jsonString(name) << ":{";
+        first = false;
+        if (kinds.second) {
+            const auto s = joji::pitcherStyle(*found->second);
+            out << "\"pitch\":[" << s.arm << "," << s.tempo << "," << s.kick << "," << s.stride << "]";
+        }
+        if (kinds.first) {
+            const auto s = joji::batterStyle(*found->second);
+            out << (kinds.second ? "," : "") << "\"bat\":[" << s.stance << "," << s.crouch << "," << s.hands << ","
+                << s.kick << "," << s.swing << "," << s.height << "," << s.bulk << "]";
+        }
+        out << "}";
+    }
+    out << "}";
+    return out.str();
+}
+
 GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                         int awayIdx,
                         int homeIdx,
@@ -920,6 +962,7 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     out << "  \"lossPitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "loss") << ",\n";
     out << "  \"savePitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "save") << ",\n";
     if (!formJson.empty()) out << "  \"form\":" << formJson << ",\n";
+    out << "  \"styles\":" << stylesJson(engine, awayTeam, homeTeam) << ",\n";
     out << "  \"boxScore\":{\n";
     out << "    \"batters\":";
     out << "[";

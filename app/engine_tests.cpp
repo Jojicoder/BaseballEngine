@@ -5,6 +5,7 @@
 #include "GameEngine.h"
 #include "JsonExporter.h"
 #include "PlayResolutionEngine.h"
+#include "PlayerStyle.h"
 #include "ProgressionEngine.h"
 #include "Random.h"
 #include "RunExpectancy.h"
@@ -78,6 +79,37 @@ void testChanceFromRoll() {
     CHECK(joji::chanceFromRoll(0.25, 0.249));
     CHECK(!joji::chanceFromRoll(0.25, 0.25));
     CHECK(!joji::chanceFromRoll(0.25, 0.90));
+}
+
+void testPlayerStyle() {
+    joji::Player a;
+    a.name = "Test Pitcher";
+    a.pitchingVelocity = 75;
+    joji::Player b = a;
+    b.name = "Another Pitcher";
+
+    // The same player always looks the same; a different name looks different
+    const auto first = joji::pitcherStyle(a);
+    const auto again = joji::pitcherStyle(a);
+    CHECK(first.arm == again.arm && first.tempo == again.tempo && first.kick == again.kick && first.stride == again.stride);
+    const auto other = joji::pitcherStyle(b);
+    CHECK(first.arm != other.arm || first.tempo != other.tempo || first.kick != other.kick || first.stride != other.stride);
+
+    // A harder thrower lifts the leg higher on average, and a power hitter swings with more lift
+    int fast = 0, slow = 0, power = 0, contact = 0;
+    for (int i = 0; i < 200; ++i) {
+        joji::Player p;
+        p.name = "Player " + std::to_string(i);
+        p.pitchingVelocity = 80; fast += joji::pitcherStyle(p).kick;
+        p.pitchingVelocity = 30; slow += joji::pitcherStyle(p).kick;
+        p.power = 85; p.contact = 45; power += joji::batterStyle(p).swing;
+        p.power = 40; p.contact = 80; contact += joji::batterStyle(p).swing;
+        const auto s = joji::batterStyle(p);
+        for (const int v : {s.crouch, s.hands, s.kick, s.height, s.bulk}) CHECK(v >= 0 && v <= 100);
+        CHECK(s.stance >= -100 && s.stance <= 100 && s.swing >= -100 && s.swing <= 100);
+    }
+    CHECK(fast > slow);
+    CHECK(power > contact);
 }
 
 void testRunExpectancyTable() {
@@ -772,6 +804,7 @@ void testPitchByPitchGamesFinish() {
 int main() {
     testCountRules();
     testChanceFromRoll();
+    testPlayerStyle();
     testRunExpectancyTable();
     testAtBatTerminates();
     testBallPhysicsAndResolution();
