@@ -57,6 +57,7 @@ struct BattedBall {
     Vector3 finalRestPoint;
     double groundRollDistance = 0.0;
     double initialRollSpeed   = 0.0;  // ft/s — ball speed at start of rolling phase
+    double extraBaseAggression = 0.0;
     double batterSpeedNorm    = 0.0;  // (batter.speed - 50) / 50 — for infield hit calc
     bool landsFair = false;
     bool crossesFence = false;
@@ -126,6 +127,7 @@ struct PlayResult {
     double fielderTravelTime = 0.0;
     double fieldingAvailableTime = 0.0;
     int runsScored = 0;
+    int runsBattedIn = 0;
     int outsRecorded = 0;
     BattedBall battedBall;
     ThrowDecision throwDecision;
@@ -139,6 +141,9 @@ struct PlayResult {
     bool infieldFly = false;
     // Uncaught foul ball: nothing happens to the game state, the at-bat goes on.
     bool deadFoul = false;
+    bool intentional = false;
+    bool droppedThirdStrike = false;
+    std::vector<std::string> scorers;
 };
 
 struct GameLog {

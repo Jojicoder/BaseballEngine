@@ -70,7 +70,7 @@ ContactResult ContactEngine::resolve(const Player& batter,
     // Stuff and velocity decide how often a swing misses, so strikeout arms stand out.
     const double pStuff = (pitcher.pitchingStuff - kAveragePitching) / 50.0;
     const double pVelocity = (pitcher.pitchingVelocity - kAveragePitching) / 50.0;
-    const double contactChance = clamp(0.72 - pStuff * 0.20 - pVelocity * 0.11
+    const double contactChance = clamp(0.715 - pStuff * 0.20 - pVelocity * 0.11
                                            - (outOfZone > 0.0 ? 0.18 : 0.0)
                                            + contact * 0.19 - stuff * 0.10 - pitch.pitchQuality * 0.10
                                            + swing.contactIntent * 0.16 + result.timingQuality * 0.16
@@ -82,7 +82,7 @@ ContactResult ContactEngine::resolve(const Player& batter,
         return result;
     }
 
-    const double inPlayChance = clamp(0.34 + result.barrelAccuracy * 0.25 + result.timingQuality * 0.13
+    const double inPlayChance = clamp(0.36 + result.barrelAccuracy * 0.25 + result.timingQuality * 0.13
                                           + swing.swingQuality * 0.08 - pitch.pitchQuality * 0.10,
                                       0.16,
                                       0.82);
@@ -159,67 +159,19 @@ ContactResult ContactEngine::resolve(const Player& batter,
     const bool isBarrel = result.barrelAccuracy > 0.44 && contactQuality > 0.61
                           && input.exitVelocity >= 76.0 && random.chance(barrelChance);
     if (isBarrel) {
-        input.exitVelocity = clamp(input.exitVelocity + random.real(6.0, 14.0), 45.0, 120.0);
-        input.launchAngle  = clamp(23.8 + power * 4.5 + random.real(0.0, 7.8), 22.0, 36.5);
+        input.exitVelocity = clamp(input.exitVelocity + random.real(4.0, 11.0), 45.0, 120.0);
+        input.launchAngle  = clamp(23.3 + power * 4.5 + random.real(0.0, 7.8), 22.0, 36.5);
     }
 
-    // ── Bimodal BIP shaping ──────────────────────────────────────────────────
-    // MLB target: ~45% GB, ~20% LD, ~35% FB.
-    // Key insight: avoid producing balls in LA 8-28° except at very high EV (true hard LDs).
-    // Medium-quality contact that misses the grounder band should go to fly zone (28-48°),
-    // not stay in the 8-28° no-man's land where neither IF nor OF can reach in time.
+    // Preserve the center of the launch distribution on squared-up contact.
     if (!isBarrel && input.launchAngle >= 5.0 && input.launchAngle < 35.0) {
-        if (contactQuality < 0.45) {
-            // Poor contact: topped/jammed → grounder dominant
-            const double gbRate = clamp(0.52 + (0.45 - contactQuality) * 1.50
-                                            + pitcherGbBias * 0.10 - batterFly * 0.04,
-                                        0.52, 0.86);
-            if (random.chance(gbRate)) {
-                input.launchAngle  = random.real(-4.0, 5.0);
-                input.exitVelocity = clamp(input.exitVelocity - random.real(3.0, 9.0), 35.0, 110.0);
-            } else if (random.chance(0.55)) {
-                // Weak popup / soft fly — goes high, OF has time
-                input.launchAngle  = random.real(38.0, 58.0);
-                input.exitVelocity = clamp(input.exitVelocity - random.real(5.0, 14.0), 35.0, 78.0);
-            }
-            // Remaining ~10%: true bloop — cap EV so it stays in isBloop catch range
-            else { input.exitVelocity = clamp(input.exitVelocity - random.real(8.0, 18.0), 35.0, 72.0); }
-        } else if (contactQuality < 0.62) {
-            // Medium contact: grounder OR fly — avoid 8-27° soft liner zone entirely.
-            const double gbRate = clamp(0.46 + (1.0 - contactQuality) * 0.30
-                                            + (count.strikes >= 2 ? 0.05 : 0.0)
-                                            - power * 0.06 - contact * 0.06
-                                            + pitcherGbBias * 0.14 - batterFly * 0.07,
-                                        0.22, 0.62);
-            if (random.chance(gbRate)) {
-                input.launchAngle  = random.real(-4.0, 4.5);
-                input.exitVelocity = clamp(input.exitVelocity - random.real(0.0, 4.0), 45.0, 116.0);
-            } else {
-                // Non-grounder medium contact → fly zone (28-42°).
-                // Trim EV to avoid XBH; some variance so occasional doubles still occur.
-                input.launchAngle  = random.real(28.0, 42.0);
-                input.exitVelocity = clamp(input.exitVelocity - random.real(1.0, 5.0), 45.0, 96.0);
-            }
-        } else {
-            // Good contact: deep fly or hard grounder. Residual "hard LD" pushed to LA 26-38°
-            // (above the no-man's land minimum, caught by OF fly model with better coverage).
-            const double flyRate = clamp((contactQuality - 0.62) * 1.71, 0.0, 0.65);
-            if (random.chance(flyRate)) {
-                input.launchAngle  = random.real(33.0, 50.0);
-                input.exitVelocity = clamp(input.exitVelocity - random.real(0.0, 5.0), 45.0, 98.0);
-            } else {
-                const double gbRate2 = clamp(0.30 + (1.0 - contactQuality) * 0.20
-                                                 - contact * 0.05
-                                                 + pitcherGbBias * 0.10 - batterFly * 0.05, 0.10, 0.40);
-                if (random.chance(gbRate2)) {
-                    input.launchAngle = random.real(-8.0, 5.0);
-                } else {
-                    // Hard contact neither fly nor grounder → shallow fly (26-36°, EV trimmed)
-                    input.launchAngle  = random.real(26.0, 36.0);
-                    input.exitVelocity = clamp(input.exitVelocity - random.real(2.0, 7.0), 45.0, 92.0);
-                }
-            }
-        }
+        const double topped = std::clamp(0.178 - (contactQuality - 0.5) * 0.55
+            + pitcherGbBias * 0.25 - batterFly * 0.07, 0.10, 0.67);
+        const double roll = random.real(0, 1);
+        if (roll < topped) input.launchAngle = random.real(-9, 9);
+        else if (roll < topped + 0.51)
+            input.launchAngle = 0.22 * input.launchAngle + random.real(9, 18);
+        else input.launchAngle = random.real(27, 52);
     }
 
     const double popupChance = clamp((result.isUnderBall ? 0.14 : 0.02)
@@ -231,7 +183,9 @@ ContactResult ContactEngine::resolve(const Player& batter,
         input.exitVelocity = clamp(input.exitVelocity - random.real(4.0, 10.0), 45.0, 108.0);
     }
     // Measured exit velocity: lift weak contact, leave the hardest balls alone.
-    input.exitVelocity += 0.4 * std::max(0.0, 103.0 - input.exitVelocity);
+    input.exitVelocity += 0.23 * std::max(0.0, 103.0 - input.exitVelocity);
+    // Compress the extreme high-speed tail, retaining the power ranking.
+    input.exitVelocity -= 0.22 * std::max(0.0, input.exitVelocity - 95.0);
 
     // RHB: early timing → pull to LEFT field (negative x). LHB: pull to RIGHT (positive x).
     // timingError is negative when early, so RHB needs positive multiplier and LHB needs negative.
@@ -245,7 +199,7 @@ ContactResult ContactEngine::resolve(const Player& batter,
                                  + result.horizontalBatError * hbeSprayMult
                                  + swing.swingPlaneAngle * planeMult * 0.7
                                  + pullBias
-                                 + random.real(-20.0, 20.0),
+                                 + random.real(-33.0, 33.0),
                              -45.0,
                              45.0);
     // Physics-based spin: positive = backspin (fly ball lift), negative = topspin (grounder drop)

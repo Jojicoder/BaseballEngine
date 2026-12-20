@@ -1,4 +1,5 @@
 #include "PlayerTraits.h"
+#include "ZoneJudge.h"
 #include "SwingDecisionEngine.h"
 
 #include <algorithm>
@@ -12,7 +13,7 @@ double clamp(double value, double min, double max) {
 }
 
 bool inStrikeZone(const Pitch& pitch) {
-    return std::abs(pitch.locationX) <= 0.83 && pitch.locationZ >= 1.55 && pitch.locationZ <= 3.50;
+    return inDecisionZone(pitch);
 }
 
 bool nearStrikeZone(const Pitch& pitch) {

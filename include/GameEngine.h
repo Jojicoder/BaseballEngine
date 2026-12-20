@@ -83,6 +83,8 @@ public:
     const std::vector<GameLog>& logs() const;
     const std::optional<AtBatResult>& lastAtBat() const;
     const std::optional<AnimationPlan>& latestAnimationPlan() const;
+    const Team& awayTeam() const { return awayTeam_; }
+    const Team& homeTeam() const { return homeTeam_; }
     const std::string& awayTeamName() const;
     const std::string& homeTeamName() const;
     const TeamBoxScore& awayBoxScore() const;
@@ -159,7 +161,14 @@ private:
     void initHalfInning();
     void commitHalfInning();
     void simulateHalfInning(std::ostream& out);
-    PlayResult simulateAtBat(const Player& batter, const Player& pitcher);
+    struct Responsibility {
+        std::string pitcher;
+        bool unearned = false;
+    };
+    std::map<std::string, Responsibility> responsibility_;
+    int missedOuts_ = 0;
+    void recordRunnerOut();
+    void refreshDefense(Team& team);
     PlayResult buildPlayResult(const AtBatState& atBat);
     PlayResult applyPlay(const PlayResult& rawResult);
     Player effectivePitcher() const;

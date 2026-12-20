@@ -28,12 +28,10 @@ void GameEngine::advanceAllRunnersOneBase(const std::string& reason) {
     if (state_.bases[2].has_value()) {
         const std::string runner = *state_.bases[2];
         state_.bases[2].reset();
-        if (state_.isTop) { state_.awayScore += 1; }
-        else              { state_.homeScore += 1; }
-        noteRunScored();
-        currentHalfInningRuns_ += 1;
-        currentPitcherRunsAllowed() += 1;
-        if (PlayerBoxScore* scorer = batterStatsFor(runner)) scorer->runs++;
+        PlayResult advance;
+        if (reason == "passed ball") responsibility_[runner].unearned = true;
+        scoreRunner(advance, runner);
+        battingBoxScore().runs = state_.isTop ? state_.awayScore : state_.homeScore;
         logs_.push_back(GameLog{state_.inning, state_.isTop, runner + " scores on " + reason + "."});
     }
     state_.bases[2] = state_.bases[1];
@@ -59,7 +57,7 @@ void GameEngine::checkPickoff() {
         // The pitcher holds fast runners closer, so the attempt rate scales with
         // the runner's speed: about 0.4x for the slowest, 1.0x at 55, 2.4x for the fastest.
         const double threat = std::clamp(1.0 + (runnerSpd - 55) * 0.035, 0.4, 2.4);
-        const double attemptProb = ((baseIdx == 0) ? 0.0097 : 0.0024) * threat * (1.0 + 0.5 * hold);
+        const double attemptProb = ((baseIdx == 0) ? 0.0025 : 0.0006) * threat * (1.0 + 0.5 * hold);
         if (!random_.chance(attemptProb)) continue;
         battingBoxScore().pickoffAttempts++;
 
@@ -78,7 +76,7 @@ void GameEngine::checkPickoff() {
         if (random_.chance(outProb)) {
             battingBoxScore().pickoffOuts++;
             state_.bases[static_cast<std::size_t>(baseIdx)].reset();
-            state_.outs += 1;
+            recordRunnerOut();
             logs_.push_back(GameLog{state_.inning, state_.isTop,
                 "PO: " + runner + " picked off at " + std::to_string(baseNum) + "B!"});
             currentAtBat_.baseRunningEvents.push_back({
@@ -127,7 +125,7 @@ void GameEngine::checkStolenBase() {
         return 1.0;
     };
 
-    auto attemptSteal = [&](const std::string& runner, int fromBase, int toBase,
+    auto attemptSteal = [&](std::string runner, int fromBase, int toBase,
                              double baseAttemptProb, double baseSuccessProb) {
         int runnerSpd = 55;
         for (const auto& p : battingTeam().lineup()) {
@@ -145,7 +143,7 @@ void GameEngine::checkStolenBase() {
                                            * runnerNerve(runner) * holdAttempt,
                                        0.001,
                                        0.16);
-        if (!random_.chance(prob)) return;
+        if (!random_.chance(prob * 0.35)) return;
 
         const std::string baseName = (toBase == 2) ? "2B" : "3B";
         battingBoxScore().stolenBaseAttempts++;
@@ -166,7 +164,7 @@ void GameEngine::checkStolenBase() {
         } else {
             battingBoxScore().caughtStealing++;
             state_.bases[static_cast<std::size_t>(fromBase - 1)].reset();
-            state_.outs += 1;
+            recordRunnerOut();
             logs_.push_back(GameLog{state_.inning, state_.isTop,
                 "CS: " + runner + " caught stealing " + baseName + "."});
             currentAtBat_.baseRunningEvents.push_back({
@@ -175,7 +173,7 @@ void GameEngine::checkStolenBase() {
                 if (p.name == runner) { p.caughtStealing++; break; }
             }
             for (auto& p : pitchingPlayerStats()) {
-                if (p.position == Position::Catcher) { p.caughtStealing++; break; }
+                if (p.name == pitchingDefenseAlignment().fielders[1].name) { p.runnersCaughtStealing++; break; }
             }
         }
     };
@@ -202,9 +200,9 @@ void GameEngine::checkStolenBase() {
         for (const auto& p : battingTeam().lineup())
             if (p.name == r1) { spd1 = p.speed; break; }
         const double spdFactor1 = (spd1 - 55) * 0.004;
-        if (random_.chance(std::clamp((0.032 * situMult + spdFactor1 + tempoAdj) * runnerNerve(r1) * holdAttempt, 0.001, 0.11))) {
+        if (random_.chance(std::clamp((0.032 * situMult + spdFactor1 + tempoAdj) * runnerNerve(r1) * holdAttempt, 0.001, 0.11) * 0.35)) {
             const int afterPitch = static_cast<int>(currentAtBat_.pitchLogs.size());
-            battingBoxScore().stolenBaseAttempts += 2;
+            ++battingBoxScore().stolenBaseAttempts;
             int spd2 = 55;
             for (const auto& p : battingTeam().lineup())
                 if (p.name == r2) { spd2 = p.speed; break; }
@@ -223,14 +221,15 @@ void GameEngine::checkStolenBase() {
             } else {
                 battingBoxScore().caughtStealing++;
                 state_.bases[1].reset();
-                state_.outs += 1;
+                recordRunnerOut();
                 logs_.push_back(GameLog{state_.inning, state_.isTop, "CS: " + r2 + " caught stealing 3B."});
                 currentAtBat_.baseRunningEvents.push_back(
                     {BaseRunningEventType::CaughtStealing, r2, 2, 3, false, afterPitch});
                 for (auto& p : battingPlayerStats()) if (p.name == r2) { p.caughtStealing++; break; }
-                for (auto& p : pitchingPlayerStats()) if (p.position == Position::Catcher) { p.caughtStealing++; break; }
+                for (auto& p : pitchingPlayerStats()) if (p.name == pitchingDefenseAlignment().fielders[1].name) { p.runnersCaughtStealing++; break; }
             }
             if (state_.outs < 3) {
+                ++battingBoxScore().stolenBaseAttempts;
                 // The defense only gets one runner on a double steal.
                 if (trailSuccess || !leadSuccess) {
                     battingBoxScore().stolenBases++;
@@ -243,11 +242,13 @@ void GameEngine::checkStolenBase() {
                 } else {
                     battingBoxScore().caughtStealing++;
                     state_.bases[0].reset();
-                    state_.outs += 1;
+                    recordRunnerOut();
                     logs_.push_back(GameLog{state_.inning, state_.isTop, "CS: " + r1 + " caught stealing 2B."});
                     currentAtBat_.baseRunningEvents.push_back(
                         {BaseRunningEventType::CaughtStealing, r1, 1, 2, false, afterPitch});
                     for (auto& p : battingPlayerStats()) if (p.name == r1) { p.caughtStealing++; break; }
+                    for (auto& p : pitchingPlayerStats())
+                        if (p.name == pitchingDefenseAlignment().fielders[1].name) { p.runnersCaughtStealing++; break; }
                 }
             }
         }
@@ -255,7 +256,7 @@ void GameEngine::checkStolenBase() {
     }
 
     if (on1B && !on2B) {
-        attemptSteal(*state_.bases[0], 1, 2, 0.055 * situMult, 0.83);
+        attemptSteal(*state_.bases[0], 1, 2, 0.055 * situMult, 0.827);
     }
 
     if (on2B && !on3B && !on1B && state_.outs < 3) {
@@ -270,8 +271,13 @@ void GameEngine::checkWildPitchPassedBall() {
     if (!state_.bases[0].has_value() && !state_.bases[1].has_value() && !state_.bases[2].has_value()) return;
 
     const double vel    = log.pitch.pitchVelocity;
-    const double wpProb = std::clamp(0.014 + (vel - 85.0) * 0.00022, 0.006, 0.030);
-    const double pbProb = 0.005;
+    const auto& catcher = pitchingDefenseAlignment().fielders[1];
+    const double block = catcher.fielding + 0.06 * styleNoise(catcher.name + "|block");
+    const double low = std::clamp(1.6 - log.pitch.locationZ, 0.0, 1.5);
+    const double wide = std::max(0.0, std::abs(log.pitch.locationX) - 0.85);
+    const double wpProb = std::clamp((low * 0.035 + wide * 0.016)
+        * (1.8 - block) * (1.0 + (vel - 90.0) * 0.012), 0.0, 0.22);
+    const double pbProb = std::clamp((1.0 - block) * (0.007 + low * 0.010), 0.0, 0.025);
     const int    after  = static_cast<int>(currentAtBat_.pitchLogs.size());
 
     BaseRunningEventType evType;
@@ -309,7 +315,7 @@ void GameEngine::checkBalk() {
                         || state_.bases[2].has_value();
     if (!runnersOn) return;
 
-    if (random_.chance(0.0015)) {
+    if (random_.chance(0.00058)) {
         pitchingBoxScore().balks++;
         logs_.push_back(GameLog{state_.inning, state_.isTop, "Balk! All runners advance."});
         const int after = static_cast<int>(currentAtBat_.pitchLogs.size());
@@ -327,12 +333,26 @@ void GameEngine::checkBalk() {
 }
 
 void GameEngine::scoreRunner(PlayResult& result, const std::string& runnerName) {
+    if (isWalkOffState() && result.type != AtBatResultType::HomeRun) return;
+    result.scorers.push_back(runnerName);
     if (state_.isTop) {
         state_.awayScore += 1;
     } else {
         state_.homeScore += 1;
     }
     noteRunScored();
+    auto& staff = state_.isTop ? homePitcherStats_ : awayPitcherStats_;
+    const auto owner = responsibility_.find(runnerName);
+    const auto& charged = owner == responsibility_.end() ? currentPitcher().name : owner->second.pitcher;
+    for (auto& pitcher : staff) {
+        if (pitcher.name != charged) continue;
+        ++pitcher.runsAllowed;
+        if (state_.outs + missedOuts_ < 3 && !result.throwingError
+            && (owner == responsibility_.end() || !owner->second.unearned)) ++pitcher.earnedRuns;
+        break;
+    }
+    if ((state_.isTop ? state_.awayScore - state_.homeScore : state_.homeScore - state_.awayScore) == 1)
+        lossCandidate_[state_.isTop ? 0 : 1] = charged;
     result.runsScored += 1;
     currentHalfInningRuns_ += 1;
     currentPitcherRunsAllowed() += 1;

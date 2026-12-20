@@ -39,6 +39,7 @@ public:
     const std::vector<Player>& bench() const;
     const std::vector<bool>& usedBench() const;
     bool hasBenchPlayer() const;
+    void markBenchUnavailable(std::size_t index) { usedBench_.at(index) = true; }
     void sendPinchHitter(std::size_t benchIndex, std::size_t lineupIndex);
     void sendPinchRunner(std::size_t benchIndex, std::size_t lineupIndex);
 

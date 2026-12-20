@@ -1,4 +1,5 @@
 #include "AtBatEngine.h"
+#include "PlayerStyle.h"
 
 #include <algorithm>
 #include <utility>
@@ -145,7 +146,7 @@ bool AtBatEngine::simulateNextPitch(AtBatState& state, Random& random) const {
 
         if (attemptBunt) {
             const double roll = random.real(0.0, 1.0);
-            const double goodBuntProb = std::clamp(0.48 + contact * 0.10
+            const double goodBuntProb = std::clamp(0.48 + contact * 0.10 + 0.08 * styleNoise(state.batter.name + "|bunt")
                                                        - pitchQuality * 0.12
                                                        + (buntablePitch ? 0.08 : -0.16),
                                                    0.28,
@@ -235,6 +236,11 @@ bool AtBatEngine::simulateNextPitch(AtBatState& state, Random& random) const {
     state.pitchLogs.push_back(log);
     ++state.pitchNumber;
 
+    if (log.pitchOutcome == PitchOutcome::HitByPitch) {
+        state.finalOutcome = AtBatOutcome::HitByPitch;
+        state.isFinished = true;
+        return true;
+    }
     if (log.pitchOutcome == PitchOutcome::InPlay) {
         state.finalOutcome = AtBatOutcome::InPlay;
         if (log.contactResult.has_value()) {
@@ -269,12 +275,24 @@ PitchLog AtBatEngine::simulatePitch(const Player& batter,
     // lastPitch は tunneling チェックのみに使用; PitchEngine の球種選択は独立
     log.pitch = pitchEngine_.generate(pitcher, batter, count, std::nullopt, history, random);
 
+    const double inside = log.pitch.locationX * (batter.battingSide == BattingSide::Left ? 1 : -1);
+    if (inside > 1.0 && log.pitch.locationZ > 0.55 && log.pitch.locationZ < 4.6) {
+        const double avoid = (batter.eye - 50) * 0.002 + styleNoise(batter.name + "|avoid") * 0.06;
+        const double risk = (inside - 0.95) * 0.78 + (log.pitch.pitchVelocity - 90) * 0.003 - avoid;
+        if (random.chance(clamp(risk * 0.38, 0.002, 0.6))) {
+            log.pitchOutcome = PitchOutcome::HitByPitch;
+            log.swingDecision.decision = SwingDecisionType::Take;
+            log.countAfter = count;
+            return log;
+        }
+    }
+
     // 打者アプローチ補正 (swing decision 前)
     Player decisionBatter = batter;
 
     // 2ストライクアプローチ: コンタクト重視・パワーを犠牲にして三振回避
     if (count.strikes >= 2) {
-        decisionBatter.contact = std::min(80, batter.contact + 2);
+        decisionBatter.contact = std::min(80, batter.contact + 2 + int(4 * styleNoise(batter.name + "|protect")));
         decisionBatter.power   = std::max(1,  batter.power   - 3);
     }
 

@@ -31,11 +31,24 @@ Random::Random(std::optional<std::uint32_t> seed) {
 }
 
 double Random::real(double minInclusive, double maxExclusive) {
+    // Versioned game stream. Leave the historical draft/progression stream untouched.
+    if (gameSequence_) {
+        const double high = double(engine_() >> 5);
+        const double unit = (high * 67108864.0 + double(engine_() >> 6)) * 0x1p-53;
+        return minInclusive + (maxExclusive - minInclusive) * unit;
+    }
     std::uniform_real_distribution<double> distribution(minInclusive, maxExclusive);
     return distribution(engine_);
 }
 
 int Random::integer(int minInclusive, int maxInclusive) {
+    if (gameSequence_) {
+        const std::uint64_t width = std::int64_t(maxInclusive) - minInclusive + 1;
+        const std::uint64_t limit = (0x100000000ULL / width) * width;
+        std::uint64_t draw;
+        do { draw = engine_(); } while (draw >= limit);
+        return int(std::int64_t(minInclusive) + std::int64_t(draw % width));
+    }
     std::uniform_int_distribution<int> distribution(minInclusive, maxInclusive);
     return distribution(engine_);
 }

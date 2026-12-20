@@ -1,4 +1,5 @@
 #include "PitchEngine.h"
+#include "PlayerStyle.h"
 
 #include <algorithm>
 #include <cmath>
@@ -280,6 +281,8 @@ Pitch PitchEngine::generate(const Player& pitcher, const Player& batter,
             c.score  = scoreCandidate(batter, count, lastPitch, history,
                                        pg.type, intent, pg.grade,
                                        awayDir, random);
+            if (count.strikes == 2 || count.balls == 3)
+                c.score += 0.035 * styleNoise(pitcher.name + "|trust|" + toString(pg.type));
             if (c.score > best.score) best = c;
         }
     }
@@ -292,7 +295,7 @@ Pitch PitchEngine::generate(const Player& pitcher, const Player& batter,
     const double control = clamp((pitcher.pitchingControl - 50) / 50.0, -0.8, 0.8);
     // In ball-heavy counts pitchers try for the zone but still miss under pressure.
     // This keeps 3-ball command explainable while allowing a league-average walk rate.
-    const double behindInCount = count.balls >= 3 ? 0.07 : 0.0;
+    const double behindInCount = count.balls >= 3 ? 0.13 : 0.0;
     const double aheadInCount  = count.strikes >= 2 ? 0.10 : 0.0;
     // commandSpread: distance from target that command noise can reach.
     const double commandSpread = clamp(0.715 - control * 0.22

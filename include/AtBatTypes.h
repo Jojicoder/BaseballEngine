@@ -102,6 +102,7 @@ struct ContactResult {
 };
 
 enum class PitchOutcome {
+    HitByPitch,
     Ball,
     CalledStrike,
     SwingingStrike,

@@ -4,6 +4,16 @@
 
 namespace joji {
 
+inline constexpr double ZoneBottom = 1.55;
+inline constexpr double ZoneTop = 3.50;
+inline constexpr double ZoneHalfWidth = 0.73;
+
+inline bool inDecisionZone(const Pitch& pitch) {
+    // Batter's attack zone includes a tenth of a foot off either edge.
+    return pitch.locationX >= -(ZoneHalfWidth + 0.10) && pitch.locationX <= ZoneHalfWidth + 0.10
+        && pitch.locationZ >= ZoneBottom && pitch.locationZ <= ZoneTop;
+}
+
 struct UmpireProfile {
     double horizBias   = 0.0; // + = wider zone horizontally
     double vertBias    = 0.0; // + = higher zone top

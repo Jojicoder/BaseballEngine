@@ -42,22 +42,22 @@ std::vector<std::size_t> groundCandidateIndices(const BattedBall& ball) {
     const double restDist = radialDistance(ball.finalRestPoint);
     const double d        = std::max(landDist, std::min(restDist, 174.0));
 
-    if (d < 22.0) return {indexForPosition(FieldPosition::Catcher)};
+    if (ball.exitVelocity < 56.0 || d < 22.0) return {indexForPosition(FieldPosition::Catcher)};
     if (d < 34.0) return {indexForPosition(FieldPosition::Catcher),
                           indexForPosition(FieldPosition::Pitcher)};
-    if (d < 70.0 && std::abs(spray) < 12.0)
+    if (std::abs(spray) < 3.4)
         return {indexForPosition(FieldPosition::Pitcher), indexForPosition(FieldPosition::Catcher),
                 indexForPosition(FieldPosition::Shortstop), indexForPosition(FieldPosition::SecondBase)};
-    if (spray <= -28.0) return {indexForPosition(FieldPosition::ThirdBase)};
+    if (spray <= -18.0) return {indexForPosition(FieldPosition::ThirdBase)};
     if (spray <= -12.0) return {indexForPosition(FieldPosition::ThirdBase),
                                 indexForPosition(FieldPosition::Shortstop)};
     if (spray <=   0.0) return {indexForPosition(FieldPosition::Shortstop),
                                 indexForPosition(FieldPosition::ThirdBase),
                                 indexForPosition(FieldPosition::SecondBase)};
-    if (spray <=  15.0) return {indexForPosition(FieldPosition::SecondBase),
+    if (spray <=  12.0) return {indexForPosition(FieldPosition::SecondBase),
                                 indexForPosition(FieldPosition::Shortstop),
                                 indexForPosition(FieldPosition::FirstBase)};
-    if (spray <=  28.0) return {indexForPosition(FieldPosition::SecondBase),
+    if (spray <=  24.0) return {indexForPosition(FieldPosition::SecondBase),
                                 indexForPosition(FieldPosition::FirstBase)};
     return {indexForPosition(FieldPosition::FirstBase)};
 }
@@ -65,6 +65,8 @@ std::vector<std::size_t> groundCandidateIndices(const BattedBall& ball) {
 // Pop-up / bloop: use infield + catcher candidates
 std::vector<std::size_t> popUpCandidateIndices(const BattedBall& ball) {
     const double spray = ball.sprayAngle;
+    if (spray <= -23.0) return {indexForPosition(FieldPosition::LeftField)};
+    if (spray >= 21.0) return {indexForPosition(FieldPosition::RightField)};
     if (spray <= -20.0)
         return {indexForPosition(FieldPosition::ThirdBase),
                 indexForPosition(FieldPosition::Shortstop),
@@ -82,6 +84,8 @@ std::vector<std::size_t> popUpCandidateIndices(const BattedBall& ball) {
 // Outfield fly: narrow by spray to reduce unnecessary travelTime comparisons
 std::vector<std::size_t> flyCandidateIndices(const BattedBall& ball) {
     const double spray = ball.sprayAngle;
+    if (spray <= -23.0) return {indexForPosition(FieldPosition::LeftField)};
+    if (spray >= 21.0) return {indexForPosition(FieldPosition::RightField)};
     if (spray <= -20.0)
         return {indexForPosition(FieldPosition::LeftField),
                 indexForPosition(FieldPosition::CenterField)};
@@ -145,6 +149,7 @@ struct FieldingAttempt {
     Vector3 fieldingPoint;
     double travelTime    = 0.0;
     double availableTime = 0.0;
+    double arm = 120.0;
     double fielding      = 0.0;
 };
 
@@ -173,7 +178,9 @@ FieldingTarget groundFieldingTarget(const BattedBall& ball) {
 
     const double absSpray = std::abs(ball.sprayAngle);
     const double desiredDepth =
-        absSpray >= 28.0 ? 78.0 :
+        ball.isBunt || ball.exitVelocity < 56.0 ? 20.0 :
+        absSpray < 3.4 ? 60.0 :
+        absSpray >= 20.0 ? 78.0 :
         absSpray >= 12.0 ? 98.0 : 112.0;
     target.point = ball.bounceTrajectory.front();
     std::size_t targetIndex = 0;
@@ -317,6 +324,7 @@ FieldingAttempt evaluateFielding(const DefenseAlignment& defense,
             best.position      = f.position;
             best.fieldingPoint = target;
             best.travelTime    = t;
+            best.arm = f.armStrength;
             best.fielding      = f.fielding;
         }
     }
@@ -339,11 +347,11 @@ double groundBallOutProb(const BattedBall& ball, const FieldingAttempt& attempt,
                          double rollSpeed = 0.0, double batterSpeedNorm = 0.0) {
     const double absSpray = std::abs(ball.sprayAngle);
     double base;
-    if (absSpray < 8.0)        base = 0.820; // up the middle
-    else if (absSpray < 16.0)  base = 0.760; // SS/2B primary zone
-    else if (absSpray < 24.0)  base = 0.680; // SS/2B edge / 1B/3B primary zone
-    else if (absSpray < 33.0)  base = 0.570; // corner IF zone
-    else                        base = 0.425; // extreme pull: down the line
+    if (absSpray < 8.0)        base = 0.87; // up the middle
+    else if (absSpray < 16.0)  base = 0.84; // SS/2B primary zone
+    else if (absSpray < 24.0)  base = 0.80; // SS/2B edge / 1B/3B primary zone
+    else if (absSpray < 33.0)  base = 0.744; // corner IF zone
+    else                        base = 0.610; // extreme pull: down the line
     // Hard-hit penalty: EV 82→110 reduces out rate by up to 0.30
     const double evPenalty  = std::clamp((ball.exitVelocity - 91.0) / 28.0 * 0.30, 0.0, 0.30);
     // Slow roller bonus: roll speed < 30 ft/s → fielder has more time but tricky hops.
@@ -389,7 +397,7 @@ double catchProbForPosition(double fielding, double difficulty, FieldPosition po
         case FieldPosition::RightField:    k = 1.0; break;
         default:                           k = 1.4; break; // P, C
     }
-    return std::clamp(1.0 - (1.0 - fielding) * difficulty * k, 0.15, 0.995);
+    return std::clamp(1.0 - (1.0 - fielding) * (difficulty + 0.125) * k, 0.15, 0.995);
 }
 
 // ── Resolution builder ───────────────────────────────────────────────────
@@ -422,13 +430,22 @@ PlayResolution hitResolution(const BattedBall& ball, const FieldingAttempt& atte
     if (ball.fenceCrossHeight > 0.0)
         return withFielding(PlayOutcomeType::Double, FieldingOutcomeType::NotFielded,
                             0, 2, "off the wall", attempt, false);
-    if (spray >= 25.0 && ball.estimatedDistance >= 295.0)
+    const double relayTime = std::max(ball.hangTime, attempt.travelTime)
+        + 2.2 + ball.estimatedDistance / std::max(80.0, attempt.arm);
+    const double thirdArrival = 11.42 - 1.5 * ball.batterSpeedNorm - ball.extraBaseAggression * 0.32;
+    if (spray >= 25.0 && ball.estimatedDistance >= 295.0 && relayTime > thirdArrival)
         return withFielding(PlayOutcomeType::Triple, FieldingOutcomeType::NotFielded,
                             0, 3, "into the deep gap", attempt, false);
     if (ball.estimatedDistance >= 355.0)
         return withFielding(PlayOutcomeType::Double, FieldingOutcomeType::NotFielded,
                             0, 2, "extra-base hit", attempt, false);
-    if (spray > 8.0 && ball.estimatedDistance >= 285.0)
+    // A ball into the gap can still be cut off. Compare the pick-up and
+    // throw to the bag with the batter's turn around first.
+    const double throwToSecond = std::hypot(attempt.fieldingPoint.x, attempt.fieldingPoint.y - 127.28)
+                               / std::max(80.0, attempt.arm);
+    const double secondArrival = 8.26 - 0.95 * ball.batterSpeedNorm - ball.extraBaseAggression * 0.20;
+    const double returnTime = std::max(ball.hangTime, attempt.travelTime) + 0.85 + throwToSecond;
+    if (spray > 8.0 && ball.estimatedDistance >= 285.0 && returnTime > secondArrival)
         return withFielding(PlayOutcomeType::Double, FieldingOutcomeType::NotFielded,
                             0, 2, "into the gap", attempt, false);
     if (ball.launchAngle < 5.0 || ball.classification == "ground ball"
@@ -533,9 +550,9 @@ PlayResolution PlayResolutionEngine::resolve(const BattedBall& ball,
             indexForPosition(FieldPosition::FirstBase),
             indexForPosition(FieldPosition::ThirdBase)
         };
-        const Vector3 buntTarget = ball.finalRestPoint;
-        const double buntAvailableTime = ball.hangTime
-            + static_cast<double>(ball.bounceTrajectory.size()) * TimeStep;
+        const auto pickup = groundFieldingTarget(ball);
+        const Vector3 buntTarget = pickup.point;
+        const double buntAvailableTime = pickup.availableTime;
 
         FieldingAttempt attempt = evaluateFielding(active, buntCandidates, buntTarget, buntAvailableTime);
 
@@ -605,7 +622,8 @@ PlayResolution PlayResolutionEngine::resolve(const BattedBall& ball,
 
     // ── 1. Ground ball ─────────────────────────────────────────────────────
     if (groundBall) {
-        const auto candidates = groundCandidateIndices(ball);
+        auto candidates = groundCandidateIndices(ball);
+        if (target.y < 38.0) candidates.push_back(indexForPosition(FieldPosition::Catcher));
         FieldingAttempt attempt = evaluateFielding(active, candidates, target, availableTime);
         auto missedGroundBallResolution = [&]() {
             if (groundBallReachedOutfield(ball)) {
@@ -706,12 +724,10 @@ PlayResolution PlayResolutionEngine::resolve(const BattedBall& ball,
                          && ball.estimatedDistance < 252.0
                          && ball.exitVelocity < 108.0;
     if (isBloop) {
-        // SS covers pull-side (spray ≤ 0°); 2B covers oppo-side.
-        // For balls 200-252ft, represents whichever IF/OF breaks hardest.
-        const std::size_t miIdx = (ball.sprayAngle <= 0.0)
-                                  ? indexForPosition(FieldPosition::Shortstop)
-                                  : indexForPosition(FieldPosition::SecondBase);
-        const Fielder& mi = active.fielders[miIdx];
+        const auto nearby = evaluateFielding(active,
+            {0, 1, 2, 3, 4, 5, 6, 7, 8}, target, availableTime);
+        if (nearby.fielderId < 0) return hitResolution(ball, nearby);
+        const Fielder& mi = active.fielders[nearby.fielderId];
         // distFactor: peak at 155ft (optimal sprint range for SS/2B), falls off to either side
         const double distFactor = std::clamp(1.0 - std::abs(ball.estimatedDistance - 155.0) / 97.0,
                                              0.0, 0.62);
@@ -720,19 +736,11 @@ PlayResolution PlayResolutionEngine::resolve(const BattedBall& ball,
         // Hard contact → harder to read trajectory off the bat
         const double evPenalty  = std::clamp((ball.exitVelocity - 89.0) / 44.0 * 0.18, 0.0, 0.18);
         const double fieldBonus = (mi.fielding - 0.83) * 0.22;
-        const double catchP     = std::clamp(distFactor + hangBonus - evPenalty + fieldBonus,
+        const double catchP     = std::clamp(distFactor + 0.06 + hangBonus - evPenalty + fieldBonus,
                                              0.0, 0.74);
         if (random.real(0.0, 1.0) < catchP) {
-            FieldingAttempt bloopAtt;
-            bloopAtt.fielderId     = mi.id;
-            bloopAtt.fielderName   = mi.name;
-            bloopAtt.position      = mi.position;
-            bloopAtt.fielding      = mi.fielding;
-            bloopAtt.travelTime    = ball.hangTime * 0.85;
-            bloopAtt.availableTime = ball.hangTime;
-            bloopAtt.fieldingPoint = ball.landingPoint;
             return withFielding(PlayOutcomeType::Out, FieldingOutcomeType::Caught,
-                                1, 0, "bloop out", bloopAtt, true);
+                                1, 0, "bloop out", nearby, true);
         }
     }
 
@@ -750,7 +758,7 @@ PlayResolution PlayResolutionEngine::resolve(const BattedBall& ball,
     // Shallow fly (LA 31-46°, dist < 200ft): OF charges in aggressively — easier than normal fly
     const bool isShallowFly = ball.launchAngle >= 31.0 && ball.launchAngle < 46.0
                               && ball.estimatedDistance < 200.0;
-    const double sigOffset = isLineDrive ? 0.0 : (isShallowFly ? 0.8 : 0.4);
+    const double sigOffset = isLineDrive ? 0.16 : (isShallowFly ? 0.9 : 0.58);
     const double reachProb = 1.0 / (1.0 + std::exp(-5.0 * (margin + sigOffset)));
     if (random.real(0.0, 1.0) >= reachProb) {
         // Diving catch: elite outfielders can dive for near-misses

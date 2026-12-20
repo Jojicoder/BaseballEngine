@@ -81,6 +81,7 @@ void applyPlayerStats(Fielder& fielder, const Player& player) {
     const double armFactor      = clampValue(0.86 + static_cast<double>(player.arm)      / 360.0, 0.86, 1.12);
     fielder.name             = player.name;
     fielder.speedFeetPerSecond *= speedFactor;
+    fielder.reactionSeconds += styleNoise(player.name + "|read") * 0.04;
     fielder.reactionSeconds  = clampValue(fielder.reactionSeconds - fieldingFactor * 0.035, 0.18, 0.65);
     fielder.fielding         = clampValue(fielder.fielding + fieldingFactor * 0.08, 0.62, 0.98);
     fielder.armStrength      *= armFactor;
@@ -204,8 +205,7 @@ bool supportsRunnerAnimation(AtBatResultType type) {
 }
 
 bool runnerScoredOnPlay(const PlayResult& result, const std::string& runnerName) {
-    const std::string scoredEvent = runnerName + " scores.";
-    return std::find(result.events.begin(), result.events.end(), scoredEvent) != result.events.end();
+    return std::find(result.scorers.begin(), result.scorers.end(), runnerName) != result.scorers.end();
 }
 
 std::vector<AnimationPoint> makeRunnerPath(int fromBase, int toBase, double secondsPerBase) {
@@ -626,7 +626,8 @@ void applyThrowAccuracy(PlayResult& result,
     const double armFactor = std::clamp((fielderArm - 128.0) / 220.0, -0.08, 0.10);
     const double cutoffFactor = result.throwDecision.useCutoff ? -0.025 : 0.0;
     const double baseRisk = result.throwDecision.targetBase == 4 ? 0.035 : 0.025;
-    const double badThrowRisk = std::clamp(baseRisk + distanceFactor - armFactor + cutoffFactor,
+    const double accuracy = styleNoise(result.fielderName + "|accuracy") * 0.021;
+    const double badThrowRisk = std::clamp(baseRisk + accuracy + distanceFactor - armFactor + cutoffFactor,
                                            0.01,
                                            0.18);
 
@@ -875,12 +876,16 @@ bool Team::hasBenchPlayer() const {
 }
 
 void Team::sendPinchHitter(std::size_t benchIndex, std::size_t lineupIndex) {
+    const Position slot = lineup_.at(lineupIndex).position;
     lineup_.at(lineupIndex) = bench_.at(benchIndex);
+    lineup_.at(lineupIndex).position = slot;
     usedBench_.at(benchIndex) = true;
 }
 
 void Team::sendPinchRunner(std::size_t benchIndex, std::size_t lineupIndex) {
+    const Position slot = lineup_.at(lineupIndex).position;
     lineup_.at(lineupIndex) = bench_.at(benchIndex);
+    lineup_.at(lineupIndex).position = slot;
     usedBench_.at(benchIndex) = true;
 }
 
@@ -936,6 +941,7 @@ GameEngine::GameEngine(Team awayTeam, Team homeTeam, Random random,
       homeDefense_(),
       awayPlayerStats_(initPlayerStats(awayTeam_)),
       homePlayerStats_(initPlayerStats(homeTeam_)) {
+    random_.useGameSequence();
     // Per-game umpire zone variation
     {
         const double hBias = random_.real(-0.09, 0.09);
@@ -1360,7 +1366,27 @@ void GameEngine::tryPitcherChange() {
     }
 }
 
+void GameEngine::refreshDefense(Team& team) {
+    const bool home = &team == &homeTeam_;
+    auto& rows = home ? homePlayerStats_ : awayPlayerStats_;
+    for (const auto& player : team.lineup()) {
+        if (std::none_of(rows.begin(), rows.end(), [&](const auto& row) { return row.name == player.name; })) {
+            PlayerBoxScore row;
+            row.name = player.name;
+            row.position = player.position;
+            row.jerseyNumber = player.jerseyNumber;
+            row.age = player.age;
+            rows.push_back(row);
+        }
+    }
+    (home ? homeDefense_ : awayDefense_) =
+        buildDefenseAlignment(team, home ? currentHomePitcher_ : currentAwayPitcher_, gameforms_);
+}
+
 void GameEngine::considerPitcherChange() {
+    auto& staff = state_.isTop ? homePitcherStats_ : awayPitcherStats_;
+    const auto& active = findOrAddPitcher(staff, currentPitcher(), false);
+    if (!halfInningFresh_ && active.battersFaced < 3) return;
     const int pitchCount  = currentPitcherPitchCount();
     const int runsAllowed = currentPitcherRunsAllowed();
     const PitcherRole role = currentPitcher().pitcherRole;
@@ -1373,7 +1399,7 @@ void GameEngine::considerPitcherChange() {
 
     // 9回開始 + セーブ状況: Setup/Middle は Closer に交代する
     // (投球数閾値に関わらず、イニング頭でのクローザー登板機会を作る)
-    if (state_.outs == 0 && state_.inning >= 9
+    if (halfInningFresh_ && state_.inning >= 9
         && (role == PitcherRole::Setup || role == PitcherRole::MiddleRelief
             || role == PitcherRole::Starter)) {
         const int myScore  = state_.isTop ? state_.homeScore : state_.awayScore;
@@ -1452,7 +1478,7 @@ void GameEngine::considerPinchHitter() {
     const Player& current = batting.currentBatter();
 
     // 弱打者のみ対象
-    if (current.contact >= 48) return;
+    if (current.contact >= 62) return;
 
     // ハイレバレッジ状況チェック
     const bool runnersOn = state_.bases[0].has_value()
@@ -1470,7 +1496,7 @@ void GameEngine::considerPinchHitter() {
     for (std::size_t i = 0; i < bench.size(); ++i) {
         if (usedBench[i]) continue;
         const int score = bench[i].contact + bench[i].eye;
-        if (score > bestScore + 15) {
+        if (score > bestScore + 6) {
             bestScore = score;
             best = i;
         }
@@ -1480,6 +1506,7 @@ void GameEngine::considerPinchHitter() {
     const std::string originalName = current.name;
     const std::string phName = bench[best].name;
     batting.sendPinchHitter(best, lineupIdx);
+    refreshDefense(batting);
 
     // アニメーション説明にイベントを記録
     if (!latestAnimationPlan_.has_value()) {
@@ -1492,7 +1519,7 @@ void GameEngine::considerPinchHitter() {
 bool GameEngine::considerIntentionalWalk() {
     if (state_.inning < 7) return false;
     if (state_.bases[0].has_value()) return false;  // 1塁が埋まっている場合は申告敬遠しない
-    if (state_.outs >= 2) return false;              // 2アウトは塁が埋まるだけでリスク
+    if (!state_.bases[1] && !state_.bases[2]) return false;
 
     const Player& batter = battingTeam().currentBatter();
     const int threatScore = batter.contact + batter.power + batter.eye;
@@ -1503,12 +1530,12 @@ bool GameEngine::considerIntentionalWalk() {
         ? (state_.homeScore - state_.awayScore)
         : (state_.awayScore - state_.homeScore);
     // 申告敬遠は守備側がリードまたは1点ビハインドのときのみ有効
-    if (lead < -1) return false;
+    if (lead < -1 || lead > 1) return false;
 
     // 次打者が現打者より明らかに弱い場合のみ申告敬遠
     const Player& nextBatter = battingTeam().nextBatter();
     const int nextThreat = nextBatter.contact + nextBatter.power + nextBatter.eye;
-    if (nextThreat >= threatScore - 20) return false;
+    if (nextThreat >= threatScore - 22) return false;
 
     // 申告敬遠を発行
     PlayResult ibbResult;
@@ -1517,12 +1544,13 @@ bool GameEngine::considerIntentionalWalk() {
     ibbResult.pitcherName = currentPitcher().name;
     ibbResult.events.push_back("Intentional walk issued to " + batter.name + ".");
 
-    PlayResult applied = applyPlay(ibbResult);
-    logPlay(applied, nullptr);
+    ibbResult.intentional = true;
+    pendingAtBatResult_ = ibbResult;
+    lastAtBat_.reset();
+    latestBaseRunningEvents_.clear();
     battingTeam().advanceBatter();
     halfInningFresh_ = false;
     atBatInProgress_ = false;
-    pendingAtBatResult_.reset();
 
     // アニメーション
     AnimationPlan plan;
@@ -1562,8 +1590,15 @@ void GameEngine::considerPinchRunner() {
         // 高速ベンチ選手を探す
         for (std::size_t i = 0; i < bench.size(); ++i) {
             if (usedB[i] || bench[i].speed < 74) continue;
+            if (auto node = responsibility_.extract(runnerName); !node.empty()) {
+                node.key() = bench[i].name;
+                responsibility_.insert(std::move(node));
+            }
+            for (auto& name : currentSit().inheritedRunners)
+                if (name == runnerName) name = bench[i].name;
             state_.bases[baseIdx] = bench[i].name;
             batting.sendPinchRunner(i, runnerLineupIdx);
+            refreshDefense(batting);
             break;
         }
         break; // 1人交代したら終了
@@ -1598,7 +1633,9 @@ void GameEngine::considerDefensiveReplacement() {
     for (std::size_t i = 0; i < bench.size(); ++i) {
         if (usedB[i]) continue;
         if (bench[i].fielding <= lineup[worstIdx].fielding + 8) continue;
-        defending.sendPinchHitter(i, worstIdx); // lineup swap (守備交代)
+        if (bench[i].position != lineup[worstIdx].position) continue;
+        defending.sendPinchHitter(i, worstIdx);
+        refreshDefense(defending); // lineup swap (守備交代)
         break;
     }
 }
@@ -1823,18 +1860,10 @@ void GameEngine::setStreakMap(std::map<std::string, double> m) {
 bool GameEngine::simulateNextPitch() {
     if (!shouldContinue()) return false;
 
-    // イニング切り替え（新打席の開始前に行う）
-    if (!atBatInProgress_ && !pendingAtBatResult_) {
-        if (state_.outs >= 3 || isWalkOffState()) {
-            if (!state_.isTop && isBottomHalfOver()) {
-                commitHalfInning();
-                return false;
-            }
-            commitHalfInning();
-            nextHalfInning();
-            initHalfInning();
-            if (!shouldContinue()) return false;
-        }
+    if (pendingAtBatResult_) return true;
+    if (!atBatInProgress_) {
+        settleHalfInningIfNeeded();
+        if (isComplete()) return false;
     }
 
     // 新打席開始
@@ -1843,7 +1872,7 @@ bool GameEngine::simulateNextPitch() {
         considerPinchHitter();
         considerPinchRunner();
         considerDefensiveReplacement();
-        if (considerIntentionalWalk()) return false;
+        if (considerIntentionalWalk()) return true;
         const Player& batter   = battingTeam().currentBatter();
         const Player  effective = effectivePitcher(); // 疲労補正済み
         const Player  formed = formedBatter(batter, effective);
@@ -1861,8 +1890,8 @@ bool GameEngine::simulateNextPitch() {
     latestBaseRunningEvents_.clear();
     const std::size_t prevSize = currentAtBat_.baseRunningEvents.size();
     checkBalk();
-    checkPickoff();
-    checkStolenBase();
+    if (!isWalkOffState()) checkPickoff();
+    if (state_.outs < 3 && !isWalkOffState()) checkStolenBase();
     // Record pre-pitch events (Balk/Pickoff/SB/CS)
     latestBaseRunningEvents_.assign(
         currentAtBat_.baseRunningEvents.begin() + static_cast<std::ptrdiff_t>(prevSize),
@@ -1870,7 +1899,7 @@ bool GameEngine::simulateNextPitch() {
 
     // CS/ボークで3アウトになった場合は投球せずにイニング終了へ
     // advanceBatter() 済みなので打順を1つ戻し、次イニングの先頭打者を同じ打者にする
-    if (state_.outs >= 3) {
+    if (state_.outs >= 3 || isWalkOffState()) {
         battingTeam().retreatBatter();
         atBatInProgress_ = false;
         // Build an animation plan with just the runner movements
@@ -1884,49 +1913,14 @@ bool GameEngine::simulateNextPitch() {
         return false;
     }
 
-    // バント意図: 状況に応じて設定 (毎球評価)
-    {
-        const bool r1B = state_.bases[0].has_value();
-        const bool r2B = state_.bases[1].has_value();
-        const bool r3B = state_.bases[2].has_value();
-        // バント: 0アウト限定、スコア差・イニング・打者能力で重み付け
-        const bool buntSituation = (r1B || r2B) && !r3B && state_.outs == 0;
-        double buntProb = 0.0;
-        if (buntSituation) {
-            const int battingScore = state_.isTop ? state_.awayScore : state_.homeScore;
-            const int pitchingScore = state_.isTop ? state_.homeScore : state_.awayScore;
-            const int lead = battingScore - pitchingScore; // 正 = 攻撃チームがリード
-
-            // 大差では送りバントの価値なし
-            if (std::abs(lead) <= 2) {
-                const int battingOrderPos = battingTeam().currentBattingIndex();
-                const Player& currentBatter = battingTeam().currentBatter();
-                const bool weakHitter = battingOrderPos >= 6
-                                     || currentBatter.contact < 65;
-                // イニング補正 (早い回はバントしにくい)
-                const double inningMult = state_.inning >= 7 ? 1.35
-                                        : state_.inning >= 5 ? 0.75
-                                        : 0.25;
-                // 1塁走者のみ (得点圏ではない) → バント価値高い
-                const double situMult = (r1B && !r2B) ? 1.0 : 0.45;
-                buntProb = (weakHitter ? 0.055 : 0.015) * inningMult * situMult;
-                buntProb = std::min(buntProb, 0.12);
-            }
-        }
-        // スクイズプレー: 3塁走者 + 1死以下 + 接戦
-        if (r3B && state_.outs <= 1) {
-            const int battingScore2  = state_.isTop ? state_.awayScore : state_.homeScore;
-            const int pitchingScore2 = state_.isTop ? state_.homeScore : state_.awayScore;
-            if (std::abs(battingScore2 - pitchingScore2) <= 1) {
-                const Player& cur = battingTeam().currentBatter();
-                const bool weakHitter2 = cur.contact < 65;
-                buntProb = std::max(buntProb, weakHitter2 ? 0.12 : 0.035);
-            }
-        }
-        currentAtBat_.buntIntent = (buntProb > 0.0 && random_.chance(buntProb));
-        if (currentAtBat_.buntIntent) {
-            battingBoxScore().buntAttempts += 1;
-        }
+    if (currentAtBat_.pitchLogs.empty()) {
+        const bool squeeze = state_.bases[2] && std::abs(state_.awayScore - state_.homeScore) <= 1;
+        const bool sacrifice = !state_.bases[2] && (state_.bases[0] || state_.bases[1]);
+        const auto& bat = currentAtBat_.batter;
+        const bool weak = bat.contact + bat.power < 105;
+        const double odds = squeeze ? (weak ? 0.12 : 0.035) : (weak ? 0.055 : 0.018);
+        currentAtBat_.buntIntent = state_.outs < 2 && (squeeze || sacrifice) && random_.chance(odds);
+        if (currentAtBat_.buntIntent) battingBoxScore().buntAttempts++;
     }
 
     // 1球進める
@@ -1937,9 +1931,19 @@ bool GameEngine::simulateNextPitch() {
     }
 
     // 投球後イベント: ワイルドピッチ、パスドボール
-    if (!terminal) {
+    const bool thirdStrike = currentAtBat_.finalOutcome == AtBatOutcome::StrikeOut;
+    const bool canRun = thirdStrike && (!state_.bases[0] || state_.outs == 2);
+    bool dropped = false;
+    if (!terminal || canRun) {
         const std::size_t prevSize2 = currentAtBat_.baseRunningEvents.size();
-        checkWildPitchPassedBall();
+        if (canRun && !state_.bases[0] && !state_.bases[1] && !state_.bases[2]) {
+            const auto& pitch = currentAtBat_.pitchLogs.back().pitch;
+            dropped = pitch.locationZ < 1.2 && random_.chance(0.045);
+            if (dropped) ++pitchingBoxScore().wildPitches;
+        } else {
+            checkWildPitchPassedBall();
+            dropped = canRun && currentAtBat_.baseRunningEvents.size() > prevSize2;
+        }
         // Record post-pitch events (WP/PB)
         latestBaseRunningEvents_.insert(
             latestBaseRunningEvents_.end(),
@@ -1947,6 +1951,11 @@ bool GameEngine::simulateNextPitch() {
             currentAtBat_.baseRunningEvents.end());
     }
 
+    if (!terminal && isWalkOffState()) {
+        battingTeam().retreatBatter();
+        atBatInProgress_ = false;
+        return false;
+    }
     latestAnimationPlan_ = pitchOnlyAnimationPlan(currentAtBat_);
 
     // Attach inter-pitch runner animations to the pitch plan
@@ -1985,7 +1994,8 @@ bool GameEngine::simulateNextPitch() {
 
     if (terminal) {
         const std::optional<AtBatResult> previousAtBat = lastAtBat_;
-        const PlayResult playResult = buildPlayResult(currentAtBat_);
+        PlayResult playResult = buildPlayResult(currentAtBat_);
+        playResult.droppedThirdStrike = dropped;
         if (playResult.deadFoul) {
             lastAtBat_ = previousAtBat;
             reopenAfterFoul(currentAtBat_);
@@ -1996,9 +2006,7 @@ bool GameEngine::simulateNextPitch() {
         for (const auto& log : currentAtBat_.pitchLogs) {
             const std::string typeName = joji::toString(log.pitch.pitchType);
             hist.totalPitches++;
-            const bool inZone = std::abs(log.pitch.locationX) <= 0.83
-                             && log.pitch.locationZ >= 1.55
-                             && log.pitch.locationZ <= 3.50;
+            const bool inZone = inDecisionZone(log.pitch);
             if (log.swingDecision.decision == SwingDecisionType::Swing && !inZone)
                 hist.chases[typeName]++;
             if (log.pitchOutcome == PitchOutcome::SwingingStrike)
@@ -2088,17 +2096,17 @@ std::optional<PlayResult> GameEngine::simulateNextPlay(std::ostream* out) {
         return std::nullopt;
     }
 
-    considerPitcherChange();
-    considerPinchRunner();
-    considerDefensiveReplacement();
-    const Player& batter = battingTeam().currentBatter();
-    battingTeam().advanceBatter();
-    halfInningFresh_ = false;
-
-    PlayResult rawResult = simulateAtBat(batter, currentPitcher());
-    PlayResult appliedResult = applyPlay(rawResult);
-    logPlay(appliedResult, out);
-    return appliedResult;
+    while (!pendingAtBatResult_) {
+        simulateNextPitch();
+        if (!atBatInProgress_ && !pendingAtBatResult_) {
+            // Runner-only third out or walk-off. Export pitches without counting a PA.
+            lastAtBat_ = toAtBatResult(currentAtBat_);
+            return std::nullopt;
+        }
+    }
+    auto play = applyPendingAtBatResult();
+    if (out && play) *out << play->batterName << " " << toString(play->type) << "\n";
+    return play;
 }
 
 bool GameEngine::isComplete() const {
@@ -2183,7 +2191,7 @@ bool GameEngine::shouldContinue() const {
         if (state_.inning > rules_.maxInnings) {
             return false;
         }
-        return state_.inning == 9 || state_.awayScore == state_.homeScore;
+        return true; // A visiting lead never ends the top half.
     }
 
     if (state_.homeScore > state_.awayScore) {
@@ -2193,6 +2201,8 @@ bool GameEngine::shouldContinue() const {
 }
 
 bool GameEngine::isBottomHalfOver() const {
+    if (rules_.rainAfterInning >= 5 && state_.inning == rules_.rainAfterInning
+        && state_.outs == 3 && state_.awayScore != state_.homeScore) return true;
     if (state_.inning < 9) return false;
     return state_.homeScore != state_.awayScore
         || state_.inning >= rules_.maxInnings;
@@ -2203,6 +2213,8 @@ bool GameEngine::isWalkOffState() const {
 }
 
 void GameEngine::initHalfInning() {
+    responsibility_.clear();
+    missedOuts_ = 0;
     halfInningFresh_ = true;
     if (rules_.useExtraInningTiebreaker && state_.inning >= rules_.tiebreakerStartInning) {
         // The batter before the leadoff man starts on second, as in the real rule,
@@ -2211,6 +2223,7 @@ void GameEngine::initHalfInning() {
         const std::size_t n = order.size();
         const std::size_t previous = (static_cast<std::size_t>(battingTeam().currentBattingIndex()) + n - 1) % n;
         state_.bases[1] = order[previous].name;
+        responsibility_[order[previous].name] = {currentPitcher().name, true};
     }
 
     // キャッチャーフレーミング補正: 守備側捕手の fielding に基づいてゾーン幅を微調整
@@ -2250,19 +2263,7 @@ void GameEngine::simulateHalfInning(std::ostream& out) {
     out << "\n" << inningLabel() << " - " << battingTeam().name() << " batting\n";
 
     while (state_.outs < 3 && !isWalkOffState()) {
-        considerPitcherChange();
-        const Player& batter = battingTeam().currentBatter();
-        battingTeam().advanceBatter();
-        halfInningFresh_ = false;
-
-        PlayResult rawResult = simulateAtBat(batter, currentPitcher());
-        if (state_.outs >= 3 && !rawResult.batterName.empty()
-            && !rawResult.events.empty()
-            && rawResult.events.front().find("No pitch") != std::string::npos) {
-            break;
-        }
-        PlayResult appliedResult = applyPlay(rawResult);
-        logPlay(appliedResult, &out);
+        simulateNextPlay(&out);
     }
 }
 
@@ -2301,6 +2302,7 @@ PlayResult GameEngine::buildPlayResult(const AtBatState& atBat) {
     }
 
     result.battedBall = ballPhysicsEngine_.simulate(*atBat.battedBallInput, ballpark_, fastMode_);
+    result.battedBall.extraBaseAggression = styleNoise(atBat.batter.name + "|rounding");
     result.battedBall.batterSpeedNorm = std::clamp((atBat.batter.speed - 50) / 50.0, -0.8, 0.8);
     const DefenseAlignment shiftedDefense = applyDefensiveShift(pitchingDefenseAlignment(), atBat.batter);
     const PlayResolution resolution = playResolutionEngine_.resolve(
@@ -2368,111 +2370,28 @@ PlayResult GameEngine::buildPlayResult(const AtBatState& atBat) {
     return result;
 }
 
-PlayResult GameEngine::simulateAtBat(const Player& batter, const Player& /*pitcher*/) {
-    const Player effective = effectivePitcher();
-    const Player formed    = formedBatter(batter, effective);
-    currentAtBat_ = atBatEngine_.startAtBat(formed, effective);
-    atBatInProgress_ = true;
-
-    // Full-game simulation stays fast, but still runs the same pre-pitch
-    // baserunning rules as pitch-by-pitch mode. Skip inning-ending attempts here;
-    // the interactive path handles those with runner-only animation.
-    if (state_.outs < 2) {
-        checkBalk();
-        const int outsBeforePickoff = state_.outs;
-        checkPickoff();
-        // At most one out before the plate appearance, so it can never be the third.
-        if (state_.outs == outsBeforePickoff) checkStolenBase();
-    }
-
-    const bool r1B = state_.bases[0].has_value();
-    const bool r2B = state_.bases[1].has_value();
-    const bool r3B = state_.bases[2].has_value();
-    const bool buntSituation = (r1B || r2B) && !r3B && state_.outs < 2;
-    const bool weakHitter = batter.contact + batter.power < 105;
-    double buntProb = buntSituation ? (weakHitter ? 0.055 : 0.018) : 0.0;
-    // スクイズプレー: 3塁走者 + 1死以下 + 接戦
-    if (r3B && state_.outs <= 1) {
-        const int bs = state_.isTop ? state_.awayScore : state_.homeScore;
-        const int ps = state_.isTop ? state_.homeScore : state_.awayScore;
-        if (std::abs(bs - ps) <= 1)
-            buntProb = std::max(buntProb, weakHitter ? 0.12 : 0.035);
-    }
-    const bool buntIntent = buntProb > 0.0 && random_.chance(buntProb);
-    if (buntIntent) {
-        battingBoxScore().buntAttempts += 1;
-    }
-
-    std::optional<BatterHistory> history;
-    {
-        const auto histIt = batterHistory_.find(formed.name);
-        if (histIt != batterHistory_.end()) history = histIt->second;
-    }
-    AtBatState state = atBatEngine_.startAtBat(formed, effective);
-    state.buntIntent = buntIntent;
-    state.batterHistory = history;
-    state.baseRunningEvents = currentAtBat_.baseRunningEvents;
-
-    std::optional<PlayResult> inPlay;
-    while (true) {
-        while (!atBatEngine_.simulateNextPitch(state, random_)) {}
-        if (state.finalOutcome != AtBatOutcome::InPlay) break;
-
-        AtBatState finished = state;
-        finished.batter = batter;  // box score には元の stats を使う
-        currentAtBat_ = finished;
-        PlayResult candidate = buildPlayResult(finished);
-        if (!candidate.deadFoul) {
-            inPlay = std::move(candidate);
-            break;
-        }
-        reopenAfterFoul(state);
-    }
-
-    addPitchCount(static_cast<int>(state.pitchLogs.size()));
-    // Update cross-at-bat pitch memory from this plate appearance
-    {
-        auto& hist = batterHistory_[formed.name];
-        for (const auto& log : state.pitchLogs) {
-            const std::string typeName = joji::toString(log.pitch.pitchType);
-            hist.totalPitches++;
-            const bool inZone = std::abs(log.pitch.locationX) <= 0.83
-                             && log.pitch.locationZ >= 1.55
-                             && log.pitch.locationZ <= 3.50;
-            if (log.swingDecision.decision == SwingDecisionType::Swing && !inZone)
-                hist.chases[typeName]++;
-            if (log.pitchOutcome == PitchOutcome::SwingingStrike)
-                hist.whiffs[typeName]++;
-        }
-    }
-    // TTO: 現在投手との対戦打席数をインクリメント
-    currentPitcherABsVsBatter_[formed.name]++;
-
-    if (inPlay) {
-        atBatInProgress_ = false;
-        return *inPlay;
-    }
-
-    state.batter = batter;
-    currentAtBat_ = state;
-    // A strikeout for the third out ends the inning before anyone can advance.
-    const bool inningEndingStrikeout =
-        state.finalOutcome == AtBatOutcome::StrikeOut && state_.outs == 2;
-    if (state_.outs < 3 && !inningEndingStrikeout) {
-        checkWildPitchPassedBall();
-        state.baseRunningEvents = currentAtBat_.baseRunningEvents;
-    }
-    atBatInProgress_ = false;
-
-    return buildPlayResult(state);
-}
-
 PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
     PlayResult result = rawResult;
     const auto basesBeforePlay = state_.bases;
 
+    // A walk-off hit is credited only as far as the winning runner needs to go.
+    if (!state_.isTop && state_.inning >= 9 &&
+        (result.type == AtBatResultType::Double || result.type == AtBatResultType::Triple)) {
+        int needed = state_.awayScore - state_.homeScore + 1;
+        for (int i = 2; i >= 0; --i) {
+            if (!state_.bases[i] || --needed != 0) continue;
+            if (i == 2) result.type = AtBatResultType::Single;
+            else if (i == 1) result.type = AtBatResultType::Double;
+            break;
+        }
+    }
+    const bool onError = result.type == AtBatResultType::Error;
+    if (onError) ++missedOuts_;
+    responsibility_[result.batterName] = {currentPitcher().name, onError};
+
     // Find the batter's individual stats entry.
     PlayerBoxScore* batter = batterStatsFor(result.batterName);
+    const int previousRbi = batter ? batter->rbi : 0;
 
     if (result.infieldFly) {
         battingBoxScore().infieldFlies += 1;
@@ -2484,39 +2403,38 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
             battingBoxScore().strikeouts += 1;
             if (batter) { batter->atBats++; batter->strikeouts++; }
             result.outsRecorded = 1;
-            result.events.push_back("One out recorded.");
+            if (result.droppedThirdStrike) {
+                result.outsRecorded = 0;
+                state_.bases[0] = result.batterName;
+                result.events.push_back("Batter reaches on an uncaught third strike.");
+            } else result.events.push_back("One out recorded.");
             break;
 
         case AtBatResultType::GroundOut: {
             // Error は resolve() が決定済み (FieldingOutcomeType::Error → AtBatResultType::Error)
             // ここに来るのはクリーンなゴロアウトのみ
-            const bool doublePlayShape =
-                result.battedBall.exitVelocity <= 104.0
-                && result.battedBall.estimatedDistance <= 165.0;
-            const bool triplePlayShape =
-                result.battedBall.exitVelocity <= 98.0
-                && result.battedBall.estimatedDistance <= 145.0;
-            const bool tpEligible =
-                state_.outs == 0
-                && state_.bases[0].has_value()
-                && state_.bases[1].has_value()
-                && triplePlayShape
-                && random_.chance(state_.bases[2].has_value() ? 0.035 : 0.055);
-            // DP 成立率: 走者速度と守備力を考慮 (速い走者 → 崩れやすい)
-            double dpChance = 0.27;
-            if (state_.bases[0].has_value()) {
-                for (const auto& p : battingTeam().lineup()) {
-                    if (p.name == *state_.bases[0]) {
-                        dpChance = std::clamp(0.27 - (p.speed - 60) * 0.0035, 0.10, 0.40);
-                        break;
-                    }
-                }
-            }
-            const bool dpEligible =
-                state_.bases[0].has_value()
-                && state_.outs < 2
-                && doublePlayShape
-                && random_.chance(dpChance);
+            // Compare the relay via second with the batter's trip to first.
+            const auto& defense = pitchingDefenseAlignment().fielders;
+            const auto& pivot = defense[result.fieldingPoint.x > 0 ? 5 : 3];
+            const auto& glove = defense[std::clamp(result.fielderId, 0, 8)];
+            const double fieldTime = std::clamp(result.fieldingAvailableTime, 0.45, 2.5);
+            const double feed = std::hypot(result.fieldingPoint.x, 127.28 - result.fieldingPoint.y)
+                              / std::max(80.0, glove.armStrength);
+            const double turn = 0.53 - (pivot.fielding - 0.83) * 0.6
+                              + 0.09 * styleNoise(pivot.name + "|pivot");
+            const double relay = fieldTime + feed + 0.5 + turn + 90.0 / std::max(80.0, pivot.armStrength);
+            const double arrival = 4.3 - result.battedBall.batterSpeedNorm * 0.5;
+            const bool force = state_.bases[0] && state_.outs < 2;
+            const double third = std::hypot(result.fieldingPoint.x + 63.64, result.fieldingPoint.y - 63.64);
+            const bool tpEligible = force && state_.outs == 0 && state_.bases[1]
+                && result.fielderId == 4 && third < 31.0
+                && fieldTime + third / 22.0 + turn + 0.34 + 180.0 / 135.0 < arrival
+                && random_.chance(0.023);
+            double runnerTime = 3.65;
+            if (force) for (const auto& player : battingTeam().lineup())
+                if (player.name == *state_.bases[0]) runnerTime -= (player.speed - 55) * 0.011;
+            const bool dpEligible = force && !tpEligible && fieldTime + feed + 0.5 < runnerTime
+                && random_.chance(std::clamp(0.318 + (arrival - relay - 0.65) * 0.24, 0.02, 0.90));
 
             battingBoxScore().atBats += 1;
             if (batter) { batter->atBats++; }
@@ -2708,7 +2626,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                     result.fieldingOutcome == FieldingOutcomeType::Caught
                     && state_.bases[2].has_value()
                     && state_.outs < 2
-                    && result.battedBall.estimatedDistance >= 200.0;
+                    && result.battedBall.estimatedDistance >= 226.0;
 
                 if (sacFlyEligible) {
                     const std::string runner = *state_.bases[2];
@@ -2786,7 +2704,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
 
                 // 2塁走者 → 3塁タグアップ (深いフライ・3B空き・まだアウト前)
                 // state_.outs < 2 はタグアップ前 (このアウトでちょうど2アウト目になる可能性も含む)
-                if (state_.bases[1].has_value()
+                if (!isWalkOffState() && state_.bases[1].has_value()
                     && !state_.bases[2].has_value()
                     && result.battedBall.estimatedDistance >= 195.0
                     && state_.outs < 2
@@ -2845,11 +2763,12 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
             battingBoxScore().walks += 1;
             if (batter) { batter->walks++; }
             advanceRunnersForWalk(result);
+            if (batter) batter->rbi += result.runsScored;
             break;
         case AtBatResultType::HitByPitch:
-            battingBoxScore().walks += 1;  // OBP counts same as walk
-            if (batter) { batter->hitByPitch++; batter->walks++; }
+            if (batter) batter->hitByPitch++;
             advanceRunnersForWalk(result);
+            if (batter) batter->rbi += result.runsScored;
             result.events.push_back(result.batterName + " is hit by a pitch.");
             break;
         case AtBatResultType::Single:
@@ -3001,6 +2920,12 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
         }
     }
 
+    if ((result.type == AtBatResultType::FielderChoice || result.type == AtBatResultType::BuntFielderChoice)
+        && !result.runnerOuts.empty()) {
+        const auto removed = responsibility_.find(result.runnerOuts.front().runnerName);
+        if (removed != responsibility_.end()) responsibility_[result.batterName] = removed->second;
+    }
+    result.runsBattedIn = batter ? batter->rbi - previousRbi : 0;
     recordDefensivePlay(result);
     recordPitchingPlay(result);
     state_.outs += result.outsRecorded;
@@ -3054,6 +2979,14 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
     const double SingleThirdCushion = (state_.outs >= 2) ? 0.60 : 1.15;
 
     for (int i = 2; i >= 0; --i) {
+        if (bases < 4 && isWalkOffState()) {
+            // Trailing forced runners complete only the necessary advance.
+            for (int j = i; j >= 0; --j) if (state_.bases[j]) {
+                state_.bases[j + bases] = state_.bases[j];
+                state_.bases[j].reset();
+            }
+            break;
+        }
         if (!state_.bases[static_cast<std::size_t>(i)].has_value()) continue;
 
         const std::string runner = *state_.bases[static_cast<std::size_t>(i)];
@@ -3323,14 +3256,18 @@ void GameEngine::advanceRunnersForError(PlayResult& result) {
     }
 }
 
+void GameEngine::recordRunnerOut() {
+    ++state_.outs;
+    auto& staff = state_.isTop ? homePitcherStats_ : awayPitcherStats_;
+    ++findOrAddPitcher(staff, currentPitcher(), false).outsRecorded;
+}
+
 void GameEngine::recordPitchingPlay(const PlayResult& result) {
     auto& pstats = state_.isTop ? homePitcherStats_ : awayPitcherStats_;
     PitcherBoxScore& p = findOrAddPitcher(pstats, currentPitcher(), false);
 
     p.battersFaced += 1;
     p.outsRecorded += result.outsRecorded;
-    p.runsAllowed  += result.runsScored;
-    p.earnedRuns   += result.runsScored; // 現在は全部自責
 
     switch (result.type) {
         case AtBatResultType::StrikeOut:   p.strikeouts++;        break;

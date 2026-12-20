@@ -199,33 +199,8 @@ std::string nullableLineScore(const std::vector<int>& values) {
     return joji::exportNullableIntArrayToJson(values);
 }
 
-std::string runnerNamesScored(const joji::GameState& before,
-                              const joji::GameState& after,
-                              const joji::PlayResult& result) {
-    std::vector<std::string> scored;
-    int needed = std::max(0, (after.awayScore + after.homeScore) -
-                              (before.awayScore + before.homeScore));
-    auto presentAfter = [&](const std::string& name) {
-        for (const auto& base : after.bases)
-            if (base && *base == name) return true;
-        return false;
-    };
-    auto outOnPlay = [&](const std::string& name) {
-        for (const auto& runnerOut : result.runnerOuts)
-            if (runnerOut.runnerName == name) return true;
-        return false;
-    };
-    for (const auto& base : before.bases) {
-        if (needed == 0) break;
-        if (base && !presentAfter(*base) && !outOnPlay(*base)) {
-            scored.push_back(*base);
-            --needed;
-        }
-    }
-    if (needed > 0 && result.type == joji::AtBatResultType::HomeRun) {
-        scored.push_back(result.batterName);
-    }
-
+std::string runnerNamesScored(const joji::PlayResult& result) {
+    const auto& scored = result.scorers;
     std::ostringstream out;
     out << "[";
     for (std::size_t i = 0; i < scored.size(); ++i) {
@@ -272,7 +247,8 @@ std::string runnerAdvancesJson(const joji::GameState& before,
         }
         const int afterBase = afterBaseFor(runner);
         if (afterBase > 0) add(runner, i + 1, afterBase, afterBase == i + 1 ? "held" : "safe");
-        else add(runner, i + 1, 4, "scored");
+        else if (std::find(result.scorers.begin(), result.scorers.end(), runner) != result.scorers.end())
+            add(runner, i + 1, 4, "scored");
     }
 
     const int batterBase = afterBaseFor(result.batterName);
@@ -283,7 +259,8 @@ std::string runnerAdvancesJson(const joji::GameState& before,
             break;
         }
     }
-    if (batterBase > 0) add(result.batterName, 0, batterBase, "safe");
+    if (result.type == joji::AtBatResultType::HomeRun) add(result.batterName, 0, 4, "scored");
+    else if (batterBase > 0) add(result.batterName, 0, batterBase, "safe");
     else if (!batterAlreadyOut) {
         const bool batterOut =
             result.type == joji::AtBatResultType::StrikeOut ||
@@ -372,6 +349,12 @@ std::string battersJson(const std::vector<joji::PlayerBoxScore>& stats,
             << ",\"r\":" << p.runs
             << ",\"h\":" << p.hits
             << ",\"rbi\":" << p.rbi
+            << ",\"sb\":" << p.stolenBases
+            << ",\"cs\":" << p.caughtStealing
+            << ",\"gidp\":" << p.gidp
+            << ",\"hbp\":" << p.hitByPitch
+            << ",\"sf\":" << p.sacFlies
+            << ",\"sh\":" << p.sacBunts
             << ",\"bb\":" << p.walks
             << ",\"so\":" << p.strikeouts
             << ",\"hr\":" << p.homeRuns
@@ -395,6 +378,7 @@ std::string pitchersJson(const std::vector<joji::PitcherBoxScore>& stats,
             << ",\"jerseyNumber\":" << p.jerseyNumber
             << ",\"gamesStarted\":" << p.gamesStarted
             << ",\"role\":" << joji::jsonString(joji::toString(p.role))
+            << ",\"outsRecorded\":" << p.outsRecorded
             << ",\"ip\":" << p.ip()
             << ",\"h\":" << p.hitsAllowed
             << ",\"r\":" << p.runsAllowed
@@ -717,8 +701,56 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
         applyRestDays(homeTeam, seed ^ 0x5A5A5A5Au, unavailableRelievers);
     }
 
+    joji::GameRules rules;
+    std::vector<std::string> injured;
+    if (season >= 2028 && restDays) {
+        // Independent calendar windows let incremental exports start on any date.
+        const int day = dayNumber(date);
+        auto unavailable = [day](const std::string& name) {
+            const int phase = int((formNoise(name + "|phase") + 1) * 7);
+            const int window = (day + phase) / 14;
+            const auto key = name + "|injury|" + std::to_string(window);
+            return formNoise(key) < -0.95 && (day + phase) % 14 < 3 + int((formNoise(key + "|days") + 1) * 4);
+        };
+        for (auto* team : {&awayTeam, &homeTeam}) {
+            for (std::size_t i = 0; i < team->bench().size(); ++i) {
+                if (team->usedBench()[i] || !unavailable(team->bench()[i].name)) continue;
+                injured.push_back(team->bench()[i].name);
+                team->markBenchUnavailable(i);
+            }
+            if (unavailable(team->starter().name)) {
+                for (std::size_t i = 0; i < team->rotation().size(); ++i) {
+                    if (unavailable(team->rotation()[i].name)) continue;
+                    injured.push_back(team->starter().name);
+                    team->setStarterSlot(static_cast<int>(i));
+                    break;
+                }
+            }
+            for (std::size_t i = 0; i < team->lineup().size(); ++i) {
+                const auto& player = team->lineup()[i];
+                if (!unavailable(player.name)) continue;
+                for (std::size_t j = 0; j < team->bench().size(); ++j) {
+                    const auto& sub = team->bench()[j];
+                    if (team->usedBench()[j] || unavailable(sub.name)) continue;
+                    if (positionGroup(player.position) != PositionGroup::Other
+                        && positionGroup(player.position) != positionGroup(sub.position)) continue;
+                    injured.push_back(player.name);
+                    team->sendPinchHitter(j, i);
+                    break;
+                }
+            }
+            for (const auto& rp : team->bullpen()) {
+                if (!unavailable(rp.name)) continue;
+                injured.push_back(rp.name);
+                unavailableRelievers.push_back(rp.name);
+            }
+        }
+        const auto weather = homeTeam.name() + "|weather|" + date;
+        if (formNoise(weather) < -0.992)
+            rules.rainAfterInning = 5 + int(2 * (1 + formNoise(weather + "|start")));
+    }
     joji::GameEngine engine(awayTeam, homeTeam, joji::Random{std::optional<uint32_t>{seed}},
-                            joji::GameRules{}, homeTeam.homeBallpark());
+                            rules, homeTeam.homeBallpark());
     engine.setFastMode(false);
     for (const auto& name : unavailableRelievers) engine.markRelieverUnavailable(name);
     // Exhibition games have no date and keep the engine's random form.
@@ -753,6 +785,8 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                << ",\"inning\":" << before.inning
                << ",\"half\":" << joji::jsonString(halfName(before.isTop))
                << ",\"isTop\":" << (before.isTop ? "true" : "false")
+               << ",\"bases\":" << basesJson(before)
+               << ",\"outs\":" << before.outs
                << ",\"score\":" << scoreJson(before)
                << "}";
             pushEvent(ev.str());
@@ -760,13 +794,47 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
             prevTop = before.isTop;
         }
 
-        // Pitching changes happen inside simulateNextPlay(), before the at-bat
+        // Lineup and pitching changes happen inside simulateNextPlay(), before the at-bat
         // it simulates — diff the active pitcher around the call to surface
         // them as an event, since the engine doesn't emit one on its own.
         const std::string pitcherBefore = engine.currentPitcher().name;
 
+        const auto names = [](const joji::Team& team) {
+            std::vector<std::string> order;
+            for (const auto& player : team.lineup()) order.push_back(player.name);
+            return order;
+        };
+        const auto awayBefore = names(engine.awayTeam());
+        const auto homeBefore = names(engine.homeTeam());
         auto result = engine.simulateNextPlay();
-        if (!result) continue;
+        joji::GameState runningState = before;
+        auto substitutions = [&](const joji::Team& team, const auto& order, bool batting) {
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                const auto& replacement = team.lineup()[i].name;
+                if (order[i] == replacement) continue;
+                std::string kind = batting ? "batting" : "defensive";
+                for (auto& base : runningState.bases) {
+                    if (batting && base && *base == order[i]) {
+                        base = replacement;
+                        kind = "running";
+                    }
+                }
+                std::ostringstream ev;
+                ev << "{\"type\":\"substitution\",\"inning\":" << before.inning
+                   << ",\"half\":" << joji::jsonString(halfName(before.isTop))
+                   << ",\"isTop\":" << (before.isTop ? "true" : "false")
+                   << ",\"team\":" << joji::jsonString(team.name())
+                   << ",\"subType\":" << joji::jsonString(kind)
+                   << ",\"playerOut\":" << joji::jsonString(order[i])
+                   << ",\"playerIn\":" << joji::jsonString(replacement)
+                   << ",\"score\":" << scoreJson(before)
+                   << ",\"outs\":" << runningState.outs
+                   << ",\"bases\":" << basesJson(runningState) << "}";
+                pushEvent(ev.str());
+            }
+        };
+        substitutions(engine.awayTeam(), awayBefore, before.isTop);
+        substitutions(engine.homeTeam(), homeBefore, !before.isTop);
 
         const std::string pitcherAfter = engine.currentPitcher().name;
         if (pitcherAfter != pitcherBefore) {
@@ -787,10 +855,6 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
 
         const joji::GameState after = engine.state();
         const auto* ab = engine.lastAtBat() ? &engine.lastAtBat().value() : nullptr;
-
-        // The state the at-bat's result is applied to: `before` with every steal
-        // and pickoff of this at-bat already carried out.
-        joji::GameState runningState = before;
 
         if (ab) {
             // baseRunningEvents (steals/pickoffs) happen between pitches within
@@ -844,11 +908,30 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                        << ",\"outs\":" << runningState.outs
                        << "}";
                     pushEvent(ev.str());
+                } else {
+                    runningState.bases.at(bre.fromBase - 1).reset();
+                    if (bre.toBase == 4) {
+                        if (before.isTop) ++runningState.awayScore; else ++runningState.homeScore;
+                    } else runningState.bases.at(bre.toBase - 1) = bre.runnerName;
+                    const char* kind = bre.type == T::WildPitch ? "wild_pitch"
+                        : bre.type == T::PassedBall ? "passed_ball" : "balk";
+                    std::ostringstream ev;
+                    ev << "{\"type\":" << joji::jsonString(kind)
+                       << ",\"inning\":" << before.inning
+                       << ",\"half\":" << joji::jsonString(halfName(before.isTop))
+                       << ",\"isTop\":" << (before.isTop ? "true" : "false")
+                       << ",\"runner\":" << joji::jsonString(bre.runnerName)
+                       << ",\"base\":" << joji::jsonString(baseName(bre.toBase))
+                       << ",\"score\":" << scoreJson(runningState)
+                       << ",\"bases\":" << basesJson(runningState)
+                       << ",\"outs\":" << runningState.outs << "}";
+                    pushEvent(ev.str());
                 }
-                // WildPitch/PassedBall/Balk: no matching frontend event type yet.
             };
 
             for (const auto& pl : ab->pitchLogs) {
+                const bool finishes = result && &pl == &ab->pitchLogs.back();
+                const auto& pitchAfter = finishes ? after : runningState;
                 while (brIdx < brEvents.size() && brEvents[brIdx].afterPitch < pl.pitchNumber) {
                     emitBaseRunningEvent(brEvents[brIdx]);
                     ++brIdx;
@@ -870,13 +953,13 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                    << ",\"balls\":" << pl.countBefore.balls
                    << ",\"strikes\":" << pl.countBefore.strikes
                    << ",\"outsBefore\":" << runningState.outs
-                   << ",\"outsAfter\":" << after.outs
+                   << ",\"outsAfter\":" << pitchAfter.outs
                    << ",\"outs\":" << runningState.outs
                    << ",\"scoreBefore\":" << scoreJson(runningState)
-                   << ",\"scoreAfter\":" << scoreJson(after)
+                   << ",\"scoreAfter\":" << scoreJson(pitchAfter)
                    << ",\"score\":" << scoreJson(runningState)
                    << ",\"basesBefore\":" << basesJson(runningState)
-                   << ",\"basesAfter\":" << basesJson(after)
+                   << ",\"basesAfter\":" << basesJson(pitchAfter)
                    << ",\"bases\":" << basesJson(runningState)
                    << ",\"velo\":" << pl.pitch.pitchVelocity
                    << ",\"px\":" << pl.pitch.locationX
@@ -912,8 +995,10 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
             }
         }
 
+        if (!result) continue; // inning-ending running play, no completed PA
         std::ostringstream ev;
-        const std::string resultStr = joji::toString(result->type);
+        const std::string resultStr = result->intentional ? "walks intentionally"
+            : result->droppedThirdStrike ? "reaches on uncaught third strike" : joji::toString(result->type);
         ev << std::fixed << std::setprecision(1);
         ev << "{\"type\":\"play\""
            << ",\"inning\":" << before.inning
@@ -931,8 +1016,9 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
            << ",\"basesBefore\":" << basesJson(runningState)
            << ",\"basesAfter\":" << basesJson(after)
            << ",\"bases\":" << basesJson(after)
-           << ",\"runsScored\":" << runnerNamesScored(runningState, after, *result)
-           << ",\"rbi\":" << result->runsScored
+           << ",\"runsScored\":" << runnerNamesScored(*result)
+           << ",\"fielderId\":" << result->fielderId
+           << ",\"rbi\":" << result->runsBattedIn
            << ",\"runnerAdvances\":" << runnerAdvancesJson(runningState, after, *result)
            << ",\"fieldersInvolved\":" << fieldersInvolvedJson(*result)
            << ",\"outRunners\":" << outRunnersJson(*result);
@@ -1000,6 +1086,14 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     out << "  \"season\":" << season << ",\n";
     out << "  \"date\":" << joji::jsonString(date) << ",\n";
     out << "  \"seed\":" << seed << ",\n";
+    if (rules.rainAfterInning && engine.state().inning == rules.rainAfterInning)
+        out << "  \"rainShortened\":true,\n";
+    if (!injured.empty()) {
+        out << "  \"injured\":[";
+        for (std::size_t i = 0; i < injured.size(); ++i)
+            out << (i ? "," : "") << joji::jsonString(injured[i]);
+        out << "],\n";
+    }
     out << "  \"venue\":" << joji::jsonString(exported.venue) << ",\n";
     out << "  \"away\":" << joji::jsonString(exported.away) << ",\n";
     out << "  \"home\":" << joji::jsonString(exported.home) << ",\n";
@@ -1009,15 +1103,21 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     out << "    \"away\":" << nullableLineScore(engine.awayLineScore()) << ",\n";
     out << "    \"home\":" << nullableLineScore(engine.homeLineScore()) << "\n";
     out << "  },\n";
-    out << "  \"awayLineup\":" << lineupJson(engine.awayLineup()) << ",\n";
-    out << "  \"homeLineup\":" << lineupJson(engine.homeLineup()) << ",\n";
+    out << "  \"awayLineup\":" << lineupJson(awayTeam.lineup()) << ",\n";
+    out << "  \"homeLineup\":" << lineupJson(homeTeam.lineup()) << ",\n";
     out << "  \"winPitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "win") << ",\n";
     out << "  \"lossPitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "loss") << ",\n";
     out << "  \"savePitcher\":" << pitcherWithStat(engine.awayPitcherStats(), engine.homePitcherStats(), "save") << ",\n";
     if (!formJson.empty()) out << "  \"form\":" << formJson << ",\n";
     out << "  \"styles\":" << stylesJson(engine, awayTeam, homeTeam) << ",\n";
     out << "  \"traits\":" << traitsJson(engine, awayTeam, homeTeam) << ",\n";
-    out << "  \"boxScore\":{\n";
+    const auto& a = engine.awayBoxScore();
+    const auto& h = engine.homeBoxScore();
+    out << "  \"boxScore\":{\n"
+        << "    \"errors\":" << a.errors + h.errors
+        << ",\"wildPitches\":" << a.wildPitches + h.wildPitches
+        << ",\"passedBalls\":" << a.passedBalls + h.passedBalls
+        << ",\"balks\":" << a.balks + h.balks << ",\n";
     out << "    \"batters\":";
     out << "[";
     const std::string awayBatters = battersJson(engine.awayPlayerStats(), exported.away);

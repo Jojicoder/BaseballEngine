@@ -79,6 +79,7 @@ std::string toString(ContactResultType type) {
 
 std::string toString(PitchOutcome outcome) {
     switch (outcome) {
+        case PitchOutcome::HitByPitch: return "hit by pitch";
         case PitchOutcome::Ball:
             return "ball";
         case PitchOutcome::CalledStrike:

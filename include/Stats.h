@@ -28,6 +28,7 @@ struct PlayerBoxScore {
     int hitByPitch     = 0;  // 死球 (HBP)
     int stolenBases    = 0;  // 盗塁成功
     int caughtStealing = 0;  // 盗塁刺
+    int runnersCaughtStealing = 0; // defensive credit, separate from batting CS
     int putouts          = 0;
     int assists          = 0;
     int errors           = 0;
@@ -44,7 +45,7 @@ struct PitcherBoxScore {
     int gamesStarted       = 0;
     int outsRecorded       = 0;  // 3 outs = 1 IP
     int runsAllowed        = 0;
-    int earnedRuns         = 0;  // 現在は R = ER (非自責点なし)
+    int earnedRuns         = 0;
     int strikeouts         = 0;
     int walks              = 0;
     int homeRunsAllowed    = 0;

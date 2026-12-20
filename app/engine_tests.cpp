@@ -753,12 +753,23 @@ void testGamesKeepBaseAndOutInvariants() {
     for (std::uint32_t seed = 1; seed <= 600; ++seed) {
         joji::GameEngine engine(teams[seed % teams.size()], teams[(seed * 7 + 1) % teams.size()],
                                 joji::Random{std::optional<std::uint32_t>{seed}});
+        int outs = 0;
+        int plateAppearances = 0;
         while (!engine.isComplete()) {
             engine.settleHalfInningIfNeeded();
+            if (engine.isComplete()) break;
             const auto before = engine.state();
             const auto play = engine.simulateNextPlay();
-            if (!play) break;
+            outs += engine.state().outs - before.outs;
+            if (!play) {
+                CHECK(engine.state().outs == 3 || engine.isComplete());
+                continue;
+            }
+            ++plateAppearances;
             const auto after = engine.state();
+            CHECK(static_cast<int>(play->scorers.size()) == play->runsScored);
+            if (after.inning >= 9 && !after.isTop && play->type != joji::AtBatResultType::HomeRun)
+                CHECK(after.homeScore <= after.awayScore + 1);
             if (after.outs > 3) ++tooManyOuts;
             int runnersBefore = 0;
             int runnersAfter = 0;
@@ -774,6 +785,20 @@ void testGamesKeepBaseAndOutInvariants() {
                 ++runnersNotAccountedFor;
             }
         }
+        engine.settleHalfInningIfNeeded();
+        CHECK(engine.state().inning <= 9 || !engine.state().isTop);
+        int charged = 0;
+        for (const auto* staff : {&engine.awayPitcherStats(), &engine.homePitcherStats()}) {
+            for (const auto& p : *staff) {
+                CHECK(p.earnedRuns <= p.runsAllowed);
+                charged += p.runsAllowed;
+                outs -= p.outsRecorded;
+                plateAppearances -= p.battersFaced;
+            }
+        }
+        CHECK(charged == engine.state().homeScore + engine.state().awayScore);
+        CHECK(outs == 0);
+        CHECK(plateAppearances == 0);
     }
     CHECK(tooManyOuts == 0);
     CHECK(batterAlreadyOnBase == 0);
