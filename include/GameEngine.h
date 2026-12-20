@@ -216,6 +216,9 @@ private:
     std::vector<bool> homeBullpenUsed_;
     int awayCurrentPitcherRunsAllowed_ = 0;
     int homeCurrentPitcherRunsAllowed_ = 0;
+    // True from the start of a half-inning until its first batter steps in. Pitching changes
+    // made while it is true are clean ones (nobody on, nobody inherited).
+    bool halfInningFresh_ = true;
 
     DefenseAlignment awayDefense_;
     DefenseAlignment homeDefense_;

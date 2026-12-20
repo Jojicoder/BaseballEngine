@@ -1393,23 +1393,50 @@ void GameEngine::considerPitcherChange() {
     if (auto it = fatigueMap_.find(currentPitcher().name); it != fatigueMap_.end())
         fatigued = (it->second <= 1);
 
+    // A manager picks his moments: a tiring pitcher is not sent out for a new inning, and in
+    // the middle of one he is only pulled when there is trouble (runners on, runs coming in).
+    const bool inningStart = halfInningFresh_;
+    const bool runnersOn = state_.bases[0].has_value() || state_.bases[1].has_value()
+                        || state_.bases[2].has_value();
+    const int myScore  = state_.isTop ? state_.homeScore : state_.awayScore;
+    const int oppScore = state_.isTop ? state_.awayScore : state_.homeScore;
+    const int lead = myScore - oppScore;
+
     bool shouldChange = false;
     if (role == PitcherRole::Starter) {
         const int hardLimit = 110 + staminaBonus;
         const int softLimit = 100 + staminaBonus;
-        if      (pitchCount >= hardLimit)                                        shouldChange = true;
-        else if (pitchCount >= softLimit)                                        shouldChange = true;
-        else if (pitchCount >= 90  && runsAllowed >= 3)                          shouldChange = true;
-        else if (pitchCount >= 80  && state_.inning >= 7)                        shouldChange = true;
-        else if (pitchCount >= 75  && badForm && runsAllowed >= 2)               shouldChange = true;
-        else if (state_.inning >= 5 && runsAllowed >= 5)                         shouldChange = true;
+        if (pitchCount >= hardLimit) {
+            shouldChange = true;
+        } else if (inningStart) {
+            if      (pitchCount >= softLimit - 8)                                shouldChange = true;
+            else if (pitchCount >= 88  && state_.inning >= 7)                    shouldChange = true;
+            else if (pitchCount >= 75  && badForm && runsAllowed >= 2)           shouldChange = true;
+            else if (state_.inning >= 5 && runsAllowed >= 5)                     shouldChange = true;
+        } else {
+            if      (pitchCount >= softLimit)                                    shouldChange = true;
+            else if (pitchCount >= softLimit - 6 && runnersOn)                   shouldChange = true;
+            else if (pitchCount >= 85  && runsAllowed >= 3 && runnersOn)         shouldChange = true;
+            else if (pitchCount >= 90  && state_.inning >= 7 && runnersOn)       shouldChange = true;
+            else if (pitchCount >= 75  && badForm && runsAllowed >= 2 && runnersOn) shouldChange = true;
+            else if (state_.inning >= 5 && runsAllowed >= 5)                     shouldChange = true;
+        }
     } else {
         const int relMax = fatigued ? 25 : 35;
-        const int relMid = fatigued ? 18 : 25;
-        const int relLow = fatigued ? 12 : 20;
-        if      (pitchCount >= relMax)                                           shouldChange = true;
-        else if (pitchCount >= relMid && runsAllowed >= 2)                       shouldChange = true;
-        else if (pitchCount >= relLow && badForm && runsAllowed >= 1)            shouldChange = true;
+        const int relLow = fatigued ? 10 : 17;
+        const int longBonus = (role == PitcherRole::LongRelief) ? 15 : 0;
+        // A closer protecting a 1-3 run lead in the 9th finishes the game himself.
+        const bool savingGame = role == PitcherRole::Closer && state_.inning >= 9
+                              && lead >= 1 && lead <= 3;
+        if (inningStart) {
+            if      (pitchCount >= relLow + longBonus && !savingGame)            shouldChange = true;
+            else if (pitchCount >= relLow - 6 && badForm && runsAllowed >= 1)    shouldChange = true;
+        } else {
+            if      (pitchCount >= relMax + longBonus + (savingGame ? 10 : 0))   shouldChange = true;
+            else if (runsAllowed >= 3)                                           shouldChange = true;
+            else if (runsAllowed >= 2 && runnersOn && !savingGame)               shouldChange = true;
+            else if (pitchCount >= relLow && badForm && runsAllowed >= 1 && runnersOn) shouldChange = true;
+        }
     }
 
     if (shouldChange) tryPitcherChange();
@@ -1492,6 +1519,7 @@ bool GameEngine::considerIntentionalWalk() {
     PlayResult applied = applyPlay(ibbResult);
     logPlay(applied, nullptr);
     battingTeam().advanceBatter();
+    halfInningFresh_ = false;
     atBatInProgress_ = false;
     pendingAtBatResult_.reset();
 
@@ -1821,6 +1849,7 @@ bool GameEngine::simulateNextPitch() {
         const Player  effective = effectivePitcher(); // 疲労補正済み
         const Player  formed = formedBatter(batter, effective);
         battingTeam().advanceBatter();
+        halfInningFresh_ = false;
         currentAtBat_ = atBatEngine_.startAtBat(formed, effective);
         {
             const auto histIt = batterHistory_.find(batter.name);
@@ -2065,6 +2094,7 @@ std::optional<PlayResult> GameEngine::simulateNextPlay(std::ostream* out) {
     considerDefensiveReplacement();
     const Player& batter = battingTeam().currentBatter();
     battingTeam().advanceBatter();
+    halfInningFresh_ = false;
 
     PlayResult rawResult = simulateAtBat(batter, currentPitcher());
     PlayResult appliedResult = applyPlay(rawResult);
@@ -2174,6 +2204,7 @@ bool GameEngine::isWalkOffState() const {
 }
 
 void GameEngine::initHalfInning() {
+    halfInningFresh_ = true;
     if (rules_.useExtraInningTiebreaker && state_.inning >= rules_.tiebreakerStartInning) {
         // The batter before the leadoff man starts on second, as in the real rule,
         // so the run and the stats go to a player on the roster.
@@ -2223,6 +2254,7 @@ void GameEngine::simulateHalfInning(std::ostream& out) {
         considerPitcherChange();
         const Player& batter = battingTeam().currentBatter();
         battingTeam().advanceBatter();
+        halfInningFresh_ = false;
 
         PlayResult rawResult = simulateAtBat(batter, currentPitcher());
         if (state_.outs >= 3 && !rawResult.batterName.empty()
