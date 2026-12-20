@@ -738,11 +738,14 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
         const joji::GameState after = engine.state();
         const auto* ab = engine.lastAtBat() ? &engine.lastAtBat().value() : nullptr;
 
+        // The state the at-bat's result is applied to: `before` with every steal
+        // and pickoff of this at-bat already carried out.
+        joji::GameState runningState = before;
+
         if (ab) {
             // baseRunningEvents (steals/pickoffs) happen between pitches within
             // this at-bat; interleave them by afterPitch so they land in the
             // right spot in the play-by-play instead of all at once.
-            joji::GameState runningState = before;
             std::size_t brIdx = 0;
             const auto& brEvents = ab->baseRunningEvents;
             auto emitBaseRunningEvent = [&](const joji::BaseRunningEvent& bre) {
@@ -869,18 +872,18 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
            << ",\"batter\":" << joji::jsonString(result->batterName)
            << ",\"pitcher\":" << joji::jsonString(result->pitcherName)
            << ",\"result\":" << joji::jsonString(resultStr)
-           << ",\"outsBefore\":" << before.outs
+           << ",\"outsBefore\":" << runningState.outs
            << ",\"outsAfter\":" << after.outs
            << ",\"outs\":" << after.outs
-           << ",\"scoreBefore\":" << scoreJson(before)
+           << ",\"scoreBefore\":" << scoreJson(runningState)
            << ",\"scoreAfter\":" << scoreJson(after)
            << ",\"score\":" << scoreJson(after)
-           << ",\"basesBefore\":" << basesJson(before)
+           << ",\"basesBefore\":" << basesJson(runningState)
            << ",\"basesAfter\":" << basesJson(after)
            << ",\"bases\":" << basesJson(after)
-           << ",\"runsScored\":" << runnerNamesScored(before, after, *result)
+           << ",\"runsScored\":" << runnerNamesScored(runningState, after, *result)
            << ",\"rbi\":" << result->runsScored
-           << ",\"runnerAdvances\":" << runnerAdvancesJson(before, after, *result)
+           << ",\"runnerAdvances\":" << runnerAdvancesJson(runningState, after, *result)
            << ",\"fieldersInvolved\":" << fieldersInvolvedJson(*result)
            << ",\"outRunners\":" << outRunnersJson(*result);
         if (!result->fielderName.empty()) {
