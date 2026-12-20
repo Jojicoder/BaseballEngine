@@ -215,6 +215,7 @@ private:
     GameRules rules_;
     BallparkConfig ballpark_;
     AtBatEngine atBatEngine_;
+    AbsState abs_;
     BallPhysicsEngine ballPhysicsEngine_;
     PlayResolutionEngine playResolutionEngine_;
     GameState state_;

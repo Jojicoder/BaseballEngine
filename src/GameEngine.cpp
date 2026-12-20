@@ -1925,6 +1925,18 @@ bool GameEngine::simulateNextPitch() {
     }
 
     // 1球進める
+    if (rules_.absChallenges) {
+        abs_.enabled = true;
+        abs_.offense = state_.isTop ? 0 : 1;
+        abs_.inning = state_.inning;
+        abs_.extraInnings = state_.inning > 9;
+        const int diff = std::abs(state_.homeScore - state_.awayScore);
+        const int runnersInScoring = (state_.bases[1] ? 1 : 0) + (state_.bases[2] ? 1 : 0);
+        double lev = 1.0 + (state_.inning >= 7 && diff <= 2 ? 0.5 : 0.0) + 0.15 * runnersInScoring;
+        if (diff >= 6) lev -= 0.4;
+        abs_.leverage = std::clamp(lev, 0.6, 1.8);
+        atBatEngine_.setAbs(&abs_);
+    }
     bool terminal = atBatEngine_.simulateNextPitch(currentAtBat_, random_);
     addPitchCount(1);
     if (!currentAtBat_.pitchLogs.empty()) {

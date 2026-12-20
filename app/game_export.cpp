@@ -706,6 +706,7 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
         // MLB rules: extra innings run until someone wins; two pickoff throws a plate appearance.
         rules.maxInnings = 99;
         rules.pickoffLimit = 2;
+        rules.absChallenges = true;
     }
     std::vector<std::string> injured;
     if (season >= 2028 && restDays) {
@@ -991,7 +992,14 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                        << ",\"horizontalError\":" << pl.contactResult->horizontalBatError
                        << "}";
                 }
-                ev << "}}";
+                ev << "}";
+                if (pl.challenge) {
+                    ev << ",\"challenge\":{\"by\":" << joji::jsonString(pl.challenge->by)
+                       << ",\"call\":" << joji::jsonString(pl.challenge->original == joji::ZoneResultType::Ball ? "ball" : "strike")
+                       << ",\"overturned\":" << (pl.challenge->overturned ? "true" : "false")
+                       << ",\"left\":" << pl.challenge->leftAfter << "}";
+                }
+                ev << "}";
                 pushEvent(ev.str());
             }
             while (brIdx < brEvents.size()) {

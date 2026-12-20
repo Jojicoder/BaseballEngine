@@ -12,6 +12,8 @@ struct GameRules {
     // step-off) twice per plate appearance; a third that fails to retire the runner is a
     // balk. 0 turns the limit off.
     int pickoffLimit = 0;
+    // MLB ABS challenge system: each team may challenge a ball/strike call twice a game.
+    bool absChallenges = false;
 };
 
 } // namespace joji

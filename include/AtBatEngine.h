@@ -23,6 +23,8 @@ public:
                          ContactEngine contactEngine = ContactEngine{});
 
     void setZoneJudge(ZoneJudge zj) { zoneJudge_ = std::move(zj); }
+    // Non-owning; the state must outlive the pitch being simulated.
+    void setAbs(AbsState* abs) { abs_ = abs; }
 
     PlayResult simulate(const Player& batter, const Player& pitcher, Random& random) const;
     AtBatResult simulatePlateAppearance(const Player& batter,
@@ -44,12 +46,16 @@ private:
                            Random& random,
                            const std::optional<Pitch>& lastPitch = std::nullopt) const;
 
+    void resolveAbs(PitchLog& log, const Player& batter, const Player& pitcher,
+                    const Count& count, Random& random) const;
+
     BallPhysicsEngine physicsEngine_;
     PitchEngine pitchEngine_;
     SwingDecisionEngine swingDecisionEngine_;
     ZoneJudge zoneJudge_;
     SwingEngine swingEngine_;
     ContactEngine contactEngine_;
+    AbsState* abs_ = nullptr;
 };
 
 } // namespace joji

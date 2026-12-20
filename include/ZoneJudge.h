@@ -26,6 +26,8 @@ public:
     explicit ZoneJudge(UmpireProfile ump) : ump_(ump) {}
 
     ZoneResult judge(const Pitch& pitch) const;
+    // The ABS zone: no umpire bias, no framing.
+    static ZoneResult truth(const Pitch& pitch);
 
 private:
     UmpireProfile ump_;

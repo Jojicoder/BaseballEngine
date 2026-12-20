@@ -2,6 +2,7 @@
 #include "PlayerStyle.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace joji {
@@ -262,6 +263,55 @@ bool AtBatEngine::simulateNextPitch(AtBatState& state, Random& random) const {
     return false;
 }
 
+// A called pitch under ABS: the umpire sees the ball a little off its true spot, and a
+// batter, pitcher or catcher may challenge. The ABS zone is the truth.
+void AtBatEngine::resolveAbs(PitchLog& log, const Player& batter, const Player& pitcher,
+                             const Count& count, Random& random) const {
+    (void)pitcher;
+    Pitch seen = log.pitch;
+    seen.locationX += (random.real(-1.0, 1.0) + random.real(-1.0, 1.0)) * 0.07;
+    seen.locationZ += (random.real(-1.0, 1.0) + random.real(-1.0, 1.0)) * 0.07;
+    const ZoneResultType call = zoneJudge_.judge(seen).result;
+    const ZoneResultType truth = ZoneJudge::truth(log.pitch).result;
+    log.zoneResult->result = call;
+
+    const bool batterSide = call == ZoneResultType::CalledStrike;   // a strike hurts the batter
+    const int team = batterSide ? abs_->offense : 1 - abs_->offense;
+    if (abs_->remaining[team] <= 0 && abs_->extraInnings && abs_->toppedUpInning[team] != abs_->inning) {
+        abs_->remaining[team] = 1;
+        abs_->toppedUpInning[team] = abs_->inning;
+    }
+    const int left = abs_->remaining[team];
+    if (left <= 0) return;
+
+    const double d = std::min({std::abs(std::abs(log.pitch.locationX) - ZoneHalfWidth),
+                               std::abs(log.pitch.locationZ - ZoneBottom),
+                               std::abs(log.pitch.locationZ - ZoneTop)});
+    const bool wrong = call != truth;
+    const double lev = abs_->leverage;
+    const double scarce = left == 1 ? 0.65 : 1.0;                  // saves the last one for later
+    double p;
+    if (wrong) {
+        p = std::clamp(0.24 + 3.0 * d, 0.24, 0.95) * scarce * std::clamp(lev, 0.6, 1.4);
+    } else {
+        p = d < 0.12 ? 0.05 * scarce * lev * (batterSide && count.strikes == 2 ? 3.0 : 1.0) : 0.0;
+    }
+    if (batterSide) p *= std::clamp(1.0 + (batter.eye - 50) * 0.008, 0.7, 1.35);
+    if (!random.chance(std::clamp(p, 0.0, 0.97))) return;
+
+    AbsChallenge ch;
+    ch.by = batterSide ? "batter" : (random.chance(0.7) ? "catcher" : "pitcher");
+    ch.original = call;
+    ch.overturned = wrong;
+    if (wrong) {
+        log.zoneResult->result = truth;
+    } else {
+        abs_->remaining[team]--;
+    }
+    ch.leftAfter = abs_->remaining[team];
+    log.challenge = ch;
+}
+
 PitchLog AtBatEngine::simulatePitch(const Player& batter,
                                     const Player& pitcher,
                                     const Count& count,
@@ -316,6 +366,7 @@ PitchLog AtBatEngine::simulatePitch(const Player& batter,
 
     if (log.swingDecision.decision == SwingDecisionType::Take) {
         log.zoneResult = zoneJudge_.judge(log.pitch);
+        if (abs_ && abs_->enabled) resolveAbs(log, batter, pitcher, count, random);
         if (log.zoneResult->result == ZoneResultType::Ball) {
             log.pitchOutcome = PitchOutcome::Ball;
             log.countAfter = afterBall(count);

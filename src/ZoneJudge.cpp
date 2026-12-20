@@ -17,4 +17,8 @@ ZoneResult ZoneJudge::judge(const Pitch& pitch) const {
     return result;
 }
 
+ZoneResult ZoneJudge::truth(const Pitch& pitch) {
+    return ZoneJudge{}.judge(pitch);
+}
+
 } // namespace joji

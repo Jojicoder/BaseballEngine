@@ -64,6 +64,25 @@ struct ZoneResult {
     double locationZ = 0.0;
 };
 
+// ABS (automated ball-strike) challenge on a called pitch.
+struct AbsChallenge {
+    const char* by = "batter";       // batter, pitcher or catcher
+    ZoneResultType original = ZoneResultType::Ball; // the umpire's call
+    bool overturned = false;
+    int leftAfter = 0;               // challenges the challenging team has left
+};
+
+// Shared with AtBatEngine for one game: set up by GameEngine before each pitch.
+struct AbsState {
+    bool enabled = false;
+    int remaining[2] = {2, 2};       // away, home
+    int offense = 0;                 // 0 = away bats, 1 = home bats
+    bool extraInnings = false;
+    int inning = 1;
+    int toppedUpInning[2] = {0, 0};  // an extra inning gives a team with none left one more
+    double leverage = 1.0;           // about 0.6 (blowout) to 1.8 (tight late game)
+};
+
 struct Swing {
     double swingTiming = 0.0;
     double timingError = 0.0;
@@ -116,6 +135,7 @@ struct PitchLog {
     Pitch pitch;
     SwingDecision swingDecision;
     std::optional<ZoneResult> zoneResult;
+    std::optional<AbsChallenge> challenge;
     std::optional<Swing> swing;
     std::optional<ContactResult> contactResult;
     PitchOutcome pitchOutcome = PitchOutcome::Ball;
