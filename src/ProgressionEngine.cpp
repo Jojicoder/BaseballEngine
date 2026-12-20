@@ -1,5 +1,6 @@
 #include "ProgressionEngine.h"
 
+#include "PlayerStyle.h"
 #include "Random.h"
 
 #include <algorithm>
@@ -397,9 +398,41 @@ std::vector<Team> retirePlayers(const std::vector<Team>& teams, const DraftResul
 
 } // namespace
 
+// The hand-authored 2026 staffs carry few left-handers (about 9% of pitchers; MLB is near 27%),
+// while drafted rookies already come at about 22%. From 2027 each staff is topped up to 3 or 4
+// lefties of its 13 pitchers, chosen by a hash of the name so the same players always switch.
+std::vector<Team> withMoreLeftHanders(const std::vector<Team>& teams) {
+    std::vector<Team> result;
+    result.reserve(teams.size());
+    for (std::size_t t = 0; t < teams.size(); ++t) {
+        const Team& team = teams[t];
+        std::vector<Player> rotation = team.rotation();
+        std::vector<Player> bullpen = team.bullpen();
+        std::vector<Player*> pitchers;
+        for (auto& p : rotation) pitchers.push_back(&p);
+        for (auto& p : bullpen) pitchers.push_back(&p);
+
+        const std::size_t target = (t % 2 == 0) ? 4 : 3;
+        std::size_t lefties = 0;
+        std::vector<Player*> righties;
+        for (auto* p : pitchers) {
+            if (p->throwingHand == ThrowingHand::Left) ++lefties; else righties.push_back(p);
+        }
+        std::sort(righties.begin(), righties.end(), [](const Player* a, const Player* b) {
+            return styleNoise(a->name + "|hand") > styleNoise(b->name + "|hand");
+        });
+        for (std::size_t i = 0; lefties < target && i < righties.size(); ++i, ++lefties) {
+            righties[i]->throwingHand = ThrowingHand::Left;
+        }
+        result.emplace_back(team.name(), team.lineup(), std::move(rotation), std::move(bullpen),
+                            team.bench(), team.homeBallpark(), team.league());
+    }
+    return result;
+}
+
 SeasonRosters buildSeasonRosters(const std::vector<Team>& base, int season, const SeasonRosterOptions& options) {
     SeasonRosters out;
-    out.teams = base;
+    out.teams = season >= 2027 ? withMoreLeftHanders(base) : base;
     for (int year = kBaseSeason + 1; year <= season; ++year) {
         DraftConfig draftConfig;
         draftConfig.season = year;
