@@ -48,16 +48,19 @@ void GameEngine::checkPickoff() {
         const std::string runner = *state_.bases[static_cast<std::size_t>(baseIdx)];
         const int baseNum = baseIdx + 1;
 
-        const double attemptProb = (baseIdx == 0) ? 0.012 : 0.003;
-        if (!random_.chance(attemptProb)) continue;
-        battingBoxScore().pickoffAttempts++;
-
-        const int afterPitch = static_cast<int>(currentAtBat_.pitchLogs.size());
-
         int runnerSpd = 55;
         for (const auto& p : battingTeam().lineup()) {
             if (p.name == runner) { runnerSpd = p.speed; break; }
         }
+
+        // The pitcher holds fast runners closer, so the attempt rate scales with
+        // the runner's speed: about 0.4x for the slowest, 1.0x at 55, 2.4x for the fastest.
+        const double threat = std::clamp(1.0 + (runnerSpd - 55) * 0.035, 0.4, 2.4);
+        const double attemptProb = ((baseIdx == 0) ? 0.0097 : 0.0024) * threat;
+        if (!random_.chance(attemptProb)) continue;
+        battingBoxScore().pickoffAttempts++;
+
+        const int afterPitch = static_cast<int>(currentAtBat_.pitchLogs.size());
         const FieldPosition targetPos = (baseIdx == 0) ? FieldPosition::FirstBase
                                                        : FieldPosition::SecondBase;
         double fielderArm = 128.0;
