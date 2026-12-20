@@ -42,6 +42,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <set>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -63,6 +64,10 @@ struct CliOptions {
     bool incremental = false;
     bool playoffs = false;
     bool draft = false;
+    bool previews = false;       // write previews/<date>.json for upcoming games
+    std::string previewDate;     // preview this date instead of the next playing day(s)
+    int previewDays = 1;
+    int previewSims = 400;       // simulations behind each win probability
     bool fixSchedule = false;   // write schedule.tsv now instead of waiting for January 1
     std::optional<unsigned> draftSeed;
     int season = 2026;
@@ -702,6 +707,17 @@ bool onInjuredList(const std::string& name, int season, int day) {
     return false;
 }
 
+// Out for the game on `day`: on the injured list, or (from 2028) a short day-to-day knock.
+// One definition for the game itself and for the probable-starter previews.
+bool playerUnavailable(const std::string& name, int season, int day) {
+    if (season >= 2027 && onInjuredList(name, season, day)) return true;
+    if (season < 2028) return false;
+    const int phase = int((formNoise(name + "|phase") + 1) * 7);
+    const int window = (day + phase) / 14;
+    const auto key = name + "|injury|" + std::to_string(window);
+    return formNoise(key) < -0.95 && (day + phase) % 14 < 3 + int((formNoise(key + "|days") + 1) * 4);
+}
+
 GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
                         int awayIdx,
                         int homeIdx,
@@ -762,14 +778,7 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     if (season >= 2027 && restDays) {
         // Independent calendar windows let incremental exports start on any date.
         const int day = dayNumber(date);
-        auto unavailable = [day, season, &isOnIl](const std::string& name) {
-            if (isOnIl(name)) return true;
-            if (season < 2028) return false;
-            const int phase = int((formNoise(name + "|phase") + 1) * 7);
-            const int window = (day + phase) / 14;
-            const auto key = name + "|injury|" + std::to_string(window);
-            return formNoise(key) < -0.95 && (day + phase) % 14 < 3 + int((formNoise(key + "|days") + 1) * 4);
-        };
+        auto unavailable = [day, season](const std::string& name) { return playerUnavailable(name, season, day); };
         for (auto* team : {&awayTeam, &homeTeam}) {
             for (std::size_t i = 0; i < team->bench().size(); ++i) {
                 if (team->usedBench()[i] || !unavailable(team->bench()[i].name)) continue;
@@ -1791,6 +1800,14 @@ CliOptions parseArgs(int argc, char* argv[]) {
             opts.outDir = argv[++i];
         } else if (arg == "--limit" && i + 1 < argc) {
             opts.limit = std::stoi(argv[++i]);
+        } else if (arg == "--previews") {
+            opts.previews = true;
+        } else if (arg == "--preview-date" && i + 1 < argc) {
+            opts.previewDate = argv[++i];
+        } else if (arg == "--preview-sims" && i + 1 < argc) {
+            opts.previewSims = std::max(1, std::stoi(argv[++i]));
+        } else if (arg == "--preview-days" && i + 1 < argc) {
+            opts.previewDays = std::stoi(argv[++i]);
         } else if (arg == "--fix-schedule") {
             opts.fixSchedule = true;
         } else if (arg == "--through" && i + 1 < argc) {
@@ -2144,6 +2161,119 @@ int exportPlayoffs(const std::vector<joji::Team>& teams, int season, const std::
     return 0;
 }
 
+// ── Pregame previews ────────────────────────────────────────────────────────
+//
+// For the next playing day(s): the probable starters and a win probability, so a game can be
+// read before it is published. Nothing here depends on a result. The starter is whoever the
+// game itself will start (the rotation slot, moved on if he is hurt that day), and the win
+// probability is the share of --preview-sims (default 400) simulations of the same game, with other random
+// seeds, that the visiting team wins. Written to <out-dir>/previews/<date>.json and kept, so
+// a published game can be set against what was expected of it.
+
+int moneyline(double p) {
+    p = std::clamp(p, 0.03, 0.97);
+    const double line = p >= 0.5 ? -100.0 * p / (1.0 - p) : 100.0 * (1.0 - p) / p;
+    return static_cast<int>(std::lround(line / 5.0)) * 5;
+}
+
+const joji::Player& probableStarter(const joji::Team& team, int slot, int season, int day) {
+    const auto& rotation = team.rotation();
+    std::size_t pick = static_cast<std::size_t>(slot) % rotation.size();
+    if (season >= 2027 && playerUnavailable(rotation[pick].name, season, day)) {
+        for (std::size_t i = 0; i < rotation.size(); ++i) {
+            if (playerUnavailable(rotation[i].name, season, day)) continue;
+            pick = i;
+            break;
+        }
+    }
+    return rotation[pick];
+}
+
+std::string starterJson(const joji::Player& p) {
+    std::ostringstream out;
+    out << "{\"name\":" << joji::jsonString(p.name) << ",\"hand\":"
+        << joji::jsonString(p.throwingHand == joji::ThrowingHand::Left ? "L" : "R")
+        << ",\"overall\":" << joji::playerOverall(p) << "}";
+    return out.str();
+}
+
+int exportPreviews(const std::vector<joji::Team>& teams, const CliOptions& opts) {
+    const std::filesystem::path root(opts.outDir);
+    const int season = opts.season;
+    const auto scheduled = loadOrCreateSchedule(root, teams, season, opts.fixSchedule);
+
+    std::vector<std::string> dates;
+    if (!opts.previewDate.empty()) {
+        dates.push_back(opts.previewDate);
+    } else {
+        const std::string after = opts.through.empty() ? todayDate() : opts.through;
+        std::set<std::string> upcoming;
+        for (const auto& sg : scheduled) {
+            const std::string date = dateForDay(season, sg.dayIndex);
+            if (date > after) upcoming.insert(date);
+        }
+        for (const auto& date : upcoming) {
+            if (static_cast<int>(dates.size()) >= opts.previewDays) break;
+            dates.push_back(date);
+        }
+    }
+    if (dates.empty()) {
+        std::cerr << "No upcoming games to preview.\n";
+        return 0;
+    }
+
+    std::filesystem::create_directories(root / "previews");
+    for (const auto& date : dates) {
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(3);
+        out << "{\n  \"schemaVersion\":1,\n  \"season\":" << season << ",\n  \"date\":"
+            << joji::jsonString(date) << ",\n  \"simulations\":" << opts.previewSims << ",\n  \"games\":[";
+        bool first = true;
+        for (std::size_t i = 0; i < scheduled.size(); ++i) {
+            const auto& sg = scheduled[i];
+            if (dateForDay(season, sg.dayIndex) != date) continue;
+
+            const std::vector<int> played = fastForwardTeamGames(teams, scheduled, static_cast<int>(i));
+            const int awaySlot = played[static_cast<std::size_t>(sg.awayIdx)] % 5;
+            const int homeSlot = played[static_cast<std::size_t>(sg.homeIdx)] % 5;
+            const int day = dayNumber(date);
+            const auto& away = teams[static_cast<std::size_t>(sg.awayIdx)];
+            const auto& home = teams[static_cast<std::size_t>(sg.homeIdx)];
+
+            const int gameNumber = static_cast<int>(i) + 1;
+            const std::string gameNumberText = std::to_string(gameNumber);
+            const std::string gameId = std::to_string(season) + "-" +
+                (gameNumber < 1000 ? std::string(3 - gameNumberText.size(), '0') : "") + gameNumberText;
+            const uint32_t baseSeed = static_cast<uint32_t>(season * 100000 + gameNumber);
+
+            int awayWins = 0;
+            for (int k = 0; k < opts.previewSims; ++k) {
+                const uint32_t seed = baseSeed ^ (0x9E3779B1u * static_cast<uint32_t>(k + 1));
+                const GameExport game = simulateGame(teams, sg.awayIdx, sg.homeIdx, season, seed,
+                                                     awaySlot, homeSlot, date, gameId, /*restDays=*/season >= 2027);
+                if (game.awayScore > game.homeScore) ++awayWins;
+            }
+            const double pAway = std::clamp(static_cast<double>(awayWins) / opts.previewSims, 0.03, 0.97);
+
+            out << (first ? "\n    " : ",\n    ");
+            first = false;
+            out << "{\"gameId\":" << joji::jsonString(gameId)
+                << ",\"date\":" << joji::jsonString(date)
+                << ",\"away\":" << joji::jsonString(away.name())
+                << ",\"home\":" << joji::jsonString(home.name())
+                << ",\"venue\":" << joji::jsonString(home.homeBallpark().name)
+                << ",\"awayStarter\":" << starterJson(probableStarter(away, awaySlot, season, day))
+                << ",\"homeStarter\":" << starterJson(probableStarter(home, homeSlot, season, day))
+                << ",\"winProbability\":{\"away\":" << pAway << ",\"home\":" << (1.0 - pAway) << "}"
+                << ",\"moneyline\":{\"away\":" << moneyline(pAway) << ",\"home\":" << moneyline(1.0 - pAway) << "}}";
+        }
+        out << "\n  ]\n}\n";
+        writeTextFile(root / "previews" / (date + ".json"), out.str());
+        std::cerr << "Previewed " << date << ".\n";
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -2157,6 +2287,14 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
             return exportPlayoffs(teams, opts.season, std::filesystem::path(opts.outDir), opts.through);
+        }
+
+        if (opts.previews) {
+            if (opts.outDir.empty()) {
+                std::cerr << "Usage: ./JojiGameExport --season YEAR --previews --out-dir DIR [--through DATE] [--preview-days N] [--preview-date DATE]\n";
+                return 2;
+            }
+            return exportPreviews(teams, opts);
         }
 
         if (opts.incremental) {
