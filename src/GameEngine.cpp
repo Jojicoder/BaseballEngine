@@ -1,3 +1,4 @@
+#include "PlayerTraits.h"
 #include "AnimationPlanBuilder.h"
 #include "GameEngine.h"
 
@@ -1670,12 +1671,10 @@ Player GameEngine::formedBatter(const Player& batter, const Player& pitcher) con
 
     const MatchupContext matchup = matchupContext(batter, pitcher);
     p.battingSide = matchup.batterSide;
-    if (matchup.sameHanded) {
-        p.contact = std::max(1, p.contact - 3);
-        p.eye = std::max(1, p.eye - 2);
-    } else {
-        p.contact += 2;
-        p.eye += 2;
+    {
+        const double platoon = platoonScale(batter);
+        p.contact = std::max(1, p.contact + static_cast<int>(std::lround(platoonValue(matchup.sameHanded, -3.0, 2.0, platoon))));
+        p.eye = std::max(1, p.eye + static_cast<int>(std::lround(platoonValue(matchup.sameHanded, -2.0, 2.0, platoon))));
     }
 
     // RISP situational: runner on 2B or 3B → slightly more patient, protect the plate

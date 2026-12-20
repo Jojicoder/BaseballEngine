@@ -1,3 +1,4 @@
+#include "PlayerTraits.h"
 #include "SwingEngine.h"
 
 #include <algorithm>
@@ -40,7 +41,9 @@ Swing SwingEngine::generate(const Player& batter,
                                     - swing.powerIntent * 0.10 - chasePenalty * 0.45
                                     + (zoneSwing ? decisionConfidence * 0.18 : 0.0), 0.05, 0.98);
     swing.batSpeed = clamp(62.0 + batter.power * 0.27 + swing.powerIntent * 4.3 + random.real(-3.0, 3.0), 52.0, 95.0);
-    swing.attackAngle = clamp(1.5 + power * 5.5 + swing.powerIntent * 4.8 + random.real(-7.0, 7.0), -12.0, 25.0);
+    // A batter with an uppercut swing (see PlayerTraits.h) gets under the ball more, a level one less.
+    swing.attackAngle = clamp(1.5 + power * 5.5 + swing.powerIntent * 4.8 + batterTraits(batter).flyBall * 3.5
+                                  + random.real(-7.0, 7.0), -12.0, 25.0);
     swing.timingError = clamp(random.real(-0.16, 0.16)
                                   + pitchDifficulty * random.real(-0.35, 0.35)
                                   + (chaseSwing ? random.real(-0.08, 0.08) : 0.0)

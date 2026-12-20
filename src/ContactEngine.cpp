@@ -1,4 +1,5 @@
 #include "ContactEngine.h"
+#include "PlayerTraits.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,13 +31,22 @@ ContactResult ContactEngine::resolve(const Player& batter,
     // Opposite:    platoon advantage → slight barrel bonus
     const bool sameHanded = (pitcher.throwingHand == ThrowingHand::Right && batter.battingSide == BattingSide::Right)
                          || (pitcher.throwingHand == ThrowingHand::Left  && batter.battingSide == BattingSide::Left);
-    const double barrelHandedness = sameHanded ? -0.10 : 0.08;
+    // See PlayerTraits.h: same-side / opposite-side values, gap reshaped by the batter's platoon scale.
+    const double platoon = platoonScale(batter);
+    // Shrinking the old, very large gap also removed the hard contact it used to hand to the
+    // opposite-side matchups, so the league's power slipped; this puts it back.
+    constexpr double kPowerRestore = 0.013;
+    const double barrelHandedness = platoonValue(sameHanded, -0.10, 0.08, platoon) + kPowerRestore;
     // Platoon effect also reduces contact chance: same-hand matchup → harder contact
-    const double handednessContactAdj = sameHanded ? -0.035 : 0.025;
+    const double handednessContactAdj = platoonValue(sameHanded, -0.035, 0.025, platoon);
 
     // GB/FB pitcher tendency: high control + relatively lower velocity = sinker/location pitch
     // → batters top the ball more (grounders). High velocity + lower control = elevated contact.
-    const double pitcherGbBias = clamp((pitcher.pitchingControl - pitcher.pitchingVelocity) / 60.0, -0.60, 0.60);
+    // A pitcher's own ground-ball lean (PlayerTraits.h) adds to it, and a fly-ball hitter turns fewer
+    // balls into grounders. Both are centred on zero, so the league's mix of grounders stays put.
+    const double pitcherGbBias = clamp(clamp((pitcher.pitchingControl - pitcher.pitchingVelocity) / 60.0, -0.60, 0.60)
+                                           + pitcherTraits(pitcher).groundBall * 0.8, -1.2, 1.2);
+    const double batterFly = batterTraits(batter).flyBall;
 
     result.timingQuality = clamp(1.0 - std::abs(swing.timingError) * 3.6, 0.0, 1.0);
     result.verticalBatError = pitch.locationZ - (2.45 + swing.attackAngle * 0.018) + random.real(-0.22, 0.22);
@@ -162,7 +172,7 @@ ContactResult ContactEngine::resolve(const Player& batter,
         if (contactQuality < 0.45) {
             // Poor contact: topped/jammed → grounder dominant
             const double gbRate = clamp(0.52 + (0.45 - contactQuality) * 1.50
-                                            + pitcherGbBias * 0.10,
+                                            + pitcherGbBias * 0.10 - batterFly * 0.04,
                                         0.52, 0.86);
             if (random.chance(gbRate)) {
                 input.launchAngle  = random.real(-4.0, 5.0);
@@ -179,7 +189,7 @@ ContactResult ContactEngine::resolve(const Player& batter,
             const double gbRate = clamp(0.46 + (1.0 - contactQuality) * 0.30
                                             + (count.strikes >= 2 ? 0.05 : 0.0)
                                             - power * 0.06 - contact * 0.06
-                                            + pitcherGbBias * 0.14,
+                                            + pitcherGbBias * 0.14 - batterFly * 0.07,
                                         0.22, 0.62);
             if (random.chance(gbRate)) {
                 input.launchAngle  = random.real(-4.0, 4.5);
@@ -200,7 +210,7 @@ ContactResult ContactEngine::resolve(const Player& batter,
             } else {
                 const double gbRate2 = clamp(0.30 + (1.0 - contactQuality) * 0.20
                                                  - contact * 0.05
-                                                 + pitcherGbBias * 0.10, 0.10, 0.40);
+                                                 + pitcherGbBias * 0.10 - batterFly * 0.05, 0.10, 0.40);
                 if (random.chance(gbRate2)) {
                     input.launchAngle = random.real(-8.0, 5.0);
                 } else {

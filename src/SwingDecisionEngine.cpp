@@ -1,3 +1,4 @@
+#include "PlayerTraits.h"
 #include "SwingDecisionEngine.h"
 
 #include <algorithm>
@@ -31,7 +32,7 @@ SwingDecision SwingDecisionEngine::decide(const Player& batter, const Pitch& pit
     // Opposite:    ball breaks back in → batter reads it better, chases less
     const bool sameHanded = (pitcherHand == ThrowingHand::Right && batter.battingSide == BattingSide::Right)
                          || (pitcherHand == ThrowingHand::Left  && batter.battingSide == BattingSide::Left);
-    const double handednessChase = sameHanded ? 0.07 : -0.06;
+    const double handednessChase = platoonValue(sameHanded, 0.07, -0.06, platoonScale(batter));
 
     // Swing rates near MLB: about two thirds of strikes and a quarter of balls.
     double probability = zone ? 0.66 : (chase ? 0.29 : 0.08);

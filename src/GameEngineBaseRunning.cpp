@@ -1,3 +1,4 @@
+#include "PlayerTraits.h"
 #include "GameEngine.h"
 #include "RunExpectancy.h"
 
@@ -52,11 +53,13 @@ void GameEngine::checkPickoff() {
         for (const auto& p : battingTeam().lineup()) {
             if (p.name == runner) { runnerSpd = p.speed; break; }
         }
+        // A pitcher with a good move to first throws over more often and picks off more (PlayerTraits.h).
+        const double hold = pitcherTraits(currentPitcher()).holdRunners;
 
         // The pitcher holds fast runners closer, so the attempt rate scales with
         // the runner's speed: about 0.4x for the slowest, 1.0x at 55, 2.4x for the fastest.
         const double threat = std::clamp(1.0 + (runnerSpd - 55) * 0.035, 0.4, 2.4);
-        const double attemptProb = ((baseIdx == 0) ? 0.0097 : 0.0024) * threat;
+        const double attemptProb = ((baseIdx == 0) ? 0.0097 : 0.0024) * threat * (1.0 + 0.5 * hold);
         if (!random_.chance(attemptProb)) continue;
         battingBoxScore().pickoffAttempts++;
 
@@ -70,7 +73,7 @@ void GameEngine::checkPickoff() {
 
         const double spdFactor  = (runnerSpd - 55) * 0.005;
         const double armFactor  = (fielderArm - 128.0) * 0.002;
-        const double outProb    = std::clamp(0.30 - spdFactor + armFactor, 0.12, 0.52);
+        const double outProb    = std::clamp(0.30 - spdFactor + armFactor + 0.05 * hold, 0.12, 0.52);
 
         if (random_.chance(outProb)) {
             battingBoxScore().pickoffOuts++;
@@ -113,6 +116,17 @@ void GameEngine::checkStolenBase() {
     }
     const double armFactor = (catcherArm - 128.0) * 0.003;
 
+    // A pitcher who is slow to the plate is easy to run on; a quick one with a good move is not.
+    const double hold = pitcherTraits(currentPitcher()).holdRunners;
+    const double holdSuccess = -0.05 * hold;
+    const double holdAttempt = 1.0 - 0.30 * hold;
+    auto runnerNerve = [&](const std::string& runner) {
+        for (const auto& p : battingTeam().lineup()) {
+            if (p.name == runner) return batterTraits(p).stealNerve;
+        }
+        return 1.0;
+    };
+
     auto attemptSteal = [&](const std::string& runner, int fromBase, int toBase,
                              double baseAttemptProb, double baseSuccessProb) {
         int runnerSpd = 55;
@@ -120,14 +134,15 @@ void GameEngine::checkStolenBase() {
             if (p.name == runner) { runnerSpd = p.speed; break; }
         }
         const double spdFactor = (runnerSpd - 55) * 0.004;
-        const double successProb = std::clamp(baseSuccessProb + spdFactor - armFactor, 0.38, 0.92);
+        const double successProb = std::clamp(baseSuccessProb + spdFactor - armFactor + holdSuccess, 0.38, 0.92);
         const RunExpectancyDelta re = stealRunExpectancyDelta(state_, fromBase, toBase);
         const double edge = successProb - re.breakEvenSuccessRate;
         const double reAggression = edge < -0.04 ? 0.22
                                   : edge <  0.02 ? 0.55
                                   : edge >  0.14 ? 1.20
                                   : 1.0;
-        const double prob = std::clamp((baseAttemptProb + spdFactor + tempoAdj) * reAggression,
+        const double prob = std::clamp((baseAttemptProb + spdFactor + tempoAdj) * reAggression
+                                           * runnerNerve(runner) * holdAttempt,
                                        0.001,
                                        0.16);
         if (!random_.chance(prob)) return;
@@ -187,7 +202,7 @@ void GameEngine::checkStolenBase() {
         for (const auto& p : battingTeam().lineup())
             if (p.name == r1) { spd1 = p.speed; break; }
         const double spdFactor1 = (spd1 - 55) * 0.004;
-        if (random_.chance(std::clamp(0.032 * situMult + spdFactor1 + tempoAdj, 0.001, 0.11))) {
+        if (random_.chance(std::clamp((0.032 * situMult + spdFactor1 + tempoAdj) * runnerNerve(r1) * holdAttempt, 0.001, 0.11))) {
             const int afterPitch = static_cast<int>(currentAtBat_.pitchLogs.size());
             battingBoxScore().stolenBaseAttempts += 2;
             int spd2 = 55;
