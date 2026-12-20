@@ -1943,7 +1943,7 @@ std::string playoffsJson(const std::vector<joji::Team>& teams,
 
     out << "{\n  \"schemaVersion\":1,\n  \"season\":" << season << ",\n";
     out << "  \"format\":\"mlb-6\",\n";
-    out << "  \"champion\":" << teamName(championIdx) << ",\n";
+    if (championIdx >= 0) out << "  \"champion\":" << teamName(championIdx) << ",\n";
     out << "  \"seeds\":[\n";
     for (int s = 1; s <= 6; ++s) {
         const int idx = seedTeam[static_cast<std::size_t>(s)];
@@ -1964,7 +1964,7 @@ std::string playoffsJson(const std::vector<joji::Team>& teams,
             << ",\"bottom\":{\"team\":" << teamName(s.bottomIdx) << ",\"seed\":" << s.bottomSeed << "}"
             << ",\"wins\":{" << teamName(s.topIdx) << ":" << s.topWins << ","
             << teamName(s.bottomIdx) << ":" << s.bottomWins << "}"
-            << ",\"winner\":" << teamName(s.winnerIdx)
+            << ",\"winner\":" << (s.winnerIdx >= 0 ? teamName(s.winnerIdx) : std::string("null"))
             << ",\"games\":[";
         for (std::size_t g = 0; g < s.games.size(); ++g) {
             out << joji::jsonString(s.games[g].gameId) << (g + 1 < s.games.size() ? "," : "");
@@ -1997,8 +1997,35 @@ std::string playoffsJson(const std::vector<joji::Team>& teams,
     return out.str();
 }
 
-int exportPlayoffs(const std::vector<joji::Team>& teams, int season, const std::filesystem::path& root) {
+// From 2027 the postseason is revealed day by day like the regular season: the whole bracket is
+// decided up front (every game is seeded from its series and number), but only games dated on
+// or before `through` are written, and a series shows only the games played so far.
+SeriesResult revealedSeries(const SeriesResult& full, const std::string& topName, const std::string& through) {
+    SeriesResult shown = full;
+    shown.games.clear();
+    shown.gameNumbers.clear();
+    shown.topWins = 0;
+    shown.bottomWins = 0;
+    for (std::size_t g = 0; g < full.games.size(); ++g) {
+        const auto& game = full.games[g];
+        if (game.date > through) break;
+        const std::string& winner = game.awayScore > game.homeScore ? game.away : game.home;
+        if (winner == topName) shown.topWins++; else shown.bottomWins++;
+        shown.games.push_back(game);
+        shown.gameNumbers.push_back(full.gameNumbers[g]);
+    }
+    if (shown.games.size() != full.games.size()) shown.winnerIdx = -1;
+    return shown;
+}
+
+int exportPlayoffs(const std::vector<joji::Team>& teams, int season, const std::filesystem::path& root,
+                   const std::string& throughOption) {
     const std::vector<GameExport> regular = readScheduleLog(root / "schedule-log.tsv");
+    if (season >= 2027 && static_cast<int>(regular.size()) != kExpectedSeasonGames) {
+        std::cerr << "Regular season not finished yet (" << regular.size() << "/" << kExpectedSeasonGames
+                  << " games); no postseason to publish.\n";
+        return 0;
+    }
     if (static_cast<int>(regular.size()) != kExpectedSeasonGames) {
         std::cerr << "Regular season is not complete (" << regular.size() << "/" << kExpectedSeasonGames
                   << " games in schedule-log.tsv). Playoffs need the full season.\n";
@@ -2085,10 +2112,23 @@ int exportPlayoffs(const std::vector<joji::Team>& teams, int season, const std::
     if (seedOf(bottomIdx) < seedOf(topIdx)) std::swap(topIdx, bottomIdx); // better seed hosts
     all.push_back(playSeries(teams, season, "final", "Championship Series", 7, 5, topIdx, seedOf(topIdx), bottomIdx, seedOf(bottomIdx), finalStart, playoffGames));
 
-    const int champion = all.back().winnerIdx;
+    int champion = all.back().winnerIdx;
+
+    if (season >= 2027) {
+        const std::string through = throughOption.empty() ? todayDate() : throughOption;
+        std::vector<SeriesResult> shown;
+        for (const auto& series : all) {
+            SeriesResult part = revealedSeries(series, teams[static_cast<std::size_t>(series.topIdx)].name(), through);
+            if (!part.games.empty()) shown.push_back(std::move(part));
+        }
+        champion = !shown.empty() && shown.back().id == "final" && shown.back().winnerIdx >= 0 ? shown.back().winnerIdx : -1;
+        all = std::move(shown);
+    }
 
     for (const auto& series : all) {
         for (const auto& game : series.games) {
+            // Already published (and gzipped by the daily job): same seed, same game.
+            if (std::filesystem::exists(root / (game.gameFile + ".gz"))) continue;
             writeTextFile(root / game.gameFile, game.json);
         }
     }
@@ -2100,7 +2140,7 @@ int exportPlayoffs(const std::vector<joji::Team>& teams, int season, const std::
                   << series.topWins << "-" << series.bottomWins << " "
                   << teams[static_cast<std::size_t>(series.bottomIdx)].name() << " (#" << series.bottomSeed << ")\n";
     }
-    std::cerr << "Champion: " << teams[static_cast<std::size_t>(champion)].name() << "\n";
+    if (champion >= 0) std::cerr << "Champion: " << teams[static_cast<std::size_t>(champion)].name() << "\n";
     return 0;
 }
 
@@ -2116,7 +2156,7 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Usage: ./JojiGameExport --season YEAR --playoffs --out-dir DIR\n";
                 return 2;
             }
-            return exportPlayoffs(teams, opts.season, std::filesystem::path(opts.outDir));
+            return exportPlayoffs(teams, opts.season, std::filesystem::path(opts.outDir), opts.through);
         }
 
         if (opts.incremental) {
