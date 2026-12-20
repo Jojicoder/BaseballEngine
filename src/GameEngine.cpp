@@ -262,6 +262,11 @@ double runnerTravelSeconds(int fromBase, int toBase, int runnerSpeed, bool twoOu
         distance += distanceFeet(path[i - 1], path[i]);
     }
 
+    // runnerBasePoint() lays the bases out on a 127 ft diamond so the animation fills the
+    // screen. Timing has to use the real 90 ft base paths, the same units the ball uses.
+    constexpr double RealBasePathScale = 90.0 / 127.2792;
+    distance *= RealBasePathScale;
+
     const double topSpeed = std::clamp(18.5 + static_cast<double>(runnerSpeed) * 0.13, 20.8, 31.0);
     const double acceleration = std::clamp(10.5 + static_cast<double>(runnerSpeed) * 0.09, 12.5, 21.0);
     const double accelerationTime = topSpeed / acceleration;
@@ -295,7 +300,11 @@ double throwArrivalSeconds(const Vector3& fieldingPoint,
     const AnimationPoint to = runnerBasePoint(targetBase, 0.0);
     const double throwDistance = distanceFeet(from, to);
     const double velocity = std::clamp(108.0 + (fielderArm - 128.0) * 0.42, 95.0, 145.0);
-    return std::max(0.0, fieldingTime) + 0.15 + throwDistance / velocity;
+    // Glove-to-hand transfer and the crow hop take about 0.4 s. A throw from deep
+    // in the gap is relayed through a cutoff man, which adds up to ~1.2 s.
+    constexpr double TransferSeconds = 0.40;
+    const double relaySeconds = std::clamp((throwDistance - 230.0) * 0.012, 0.0, 1.2);
+    return std::max(0.0, fieldingTime) + TransferSeconds + relaySeconds + throwDistance / velocity;
 }
 
 TagPlay resolveTagChallenge(const std::string& runner,
@@ -329,12 +338,15 @@ double tagSafeMarginSeconds(const TagPlay& tag) {
     return tag.ballArrivalTime + tag.tagTime - tag.runnerArrivalTime;
 }
 
+// `cushionSeconds` is how much slack the base coach wants before sending a runner. The
+// runner only goes when the throw is later than the runner by about that much.
 double timedAdvanceProbability(const TagPlay& tag,
                                double baselineAggression,
                                double floor,
-                               double ceiling) {
-    const double margin = tagSafeMarginSeconds(tag);
-    const double timingRead = std::clamp(0.50 + tagSafeMarginSeconds(tag) * 0.62,
+                               double ceiling,
+                               double cushionSeconds = 0.0) {
+    const double margin = tagSafeMarginSeconds(tag) - cushionSeconds;
+    const double timingRead = std::clamp(0.50 + margin * 0.62,
                                          0.02,
                                          0.98);
     double blended = baselineAggression * 0.28 + timingRead * 0.72;
@@ -2632,6 +2644,26 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                     } else {
                         result.events.push_back(runnerFromThird + " holds at third.");
                     }
+                } else if (state_.bases[1].has_value()
+                           && !isInningEndingForce(result.outsRecorded)) {
+                    // Only a runner on second, nobody forced: a grounder to the right side
+                    // lets the runner move up to third, one to the left side keeps him
+                    // at second so he is not hung out between bases.
+                    const std::string runnerFromSecond = *state_.bases[1];
+                    int runnerSpd = 55;
+                    for (const auto& p : battingTeam().lineup()) {
+                        if (p.name == runnerFromSecond) { runnerSpd = p.speed; break; }
+                    }
+                    const Position fielderPos = static_cast<Position>(result.fielderId);
+                    const bool rightSide = fielderPos == Position::FirstBase
+                                        || fielderPos == Position::SecondBase;
+                    const double moveUpChance = std::clamp(
+                        (rightSide ? 0.45 : 0.06) + (runnerSpd - 55) * 0.004, 0.02, 0.80);
+                    if (random_.chance(moveUpChance)) {
+                        state_.bases[1].reset();
+                        state_.bases[2] = runnerFromSecond;
+                        result.events.push_back(runnerFromSecond + " advances to third on the groundout.");
+                    }
                 }
             }
             break;
@@ -2984,6 +3016,12 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
     // Track whether the fielder made one contested throw on the play.
     int contestedThrowBase = 0;
 
+    // On a single the ball is usually in front of the outfielders, so the coach holds
+    // runners unless they are clearly ahead of the throw.
+    // With two outs the runners go on contact, so the coach asks for less slack.
+    const double SingleHomeCushion  = (state_.outs >= 2) ? 0.10 : 1.10;
+    const double SingleThirdCushion = (state_.outs >= 2) ? 0.60 : 1.15;
+
     for (int i = 2; i >= 0; --i) {
         if (!state_.bases[static_cast<std::size_t>(i)].has_value()) continue;
 
@@ -3011,7 +3049,7 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
                 TagPlay tag = resolveTagChallenge(runner, i + 1, 4, spd,
                                                   fielderArm, result, twoOuts);
                 const double pChallenge = timedAdvanceProbability(
-                    tag, pScore, twoOuts ? 0.08 : 0.025, 0.92);
+                    tag, pScore, twoOuts ? 0.08 : 0.025, 0.92, SingleHomeCushion);
                 if (random_.chance(pChallenge)) {
                     DefensiveDecision decision = chooseDefensiveDecision(
                         {makeThrowOption(tag, 1.0, 0.25)},
@@ -3044,7 +3082,7 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
                 TagPlay tag = resolveTagChallenge(runner, i + 1, 3, spd,
                                                   fielderArm, result, twoOuts);
                 const double pChallenge = timedAdvanceProbability(
-                    tag, pThird, twoOuts ? 0.04 : 0.008, 0.70);
+                    tag, pThird, twoOuts ? 0.04 : 0.008, 0.70, SingleThirdCushion);
                 if (random_.chance(pChallenge)) {
                     if (contestedThrowBase == 0) {
                         DefensiveDecision decision = chooseDefensiveDecision(
@@ -3087,8 +3125,9 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
                 const double pScore     = std::clamp(pScoreBase + spdBon - armPen + sprayBon, 0.26, 0.90);
                 TagPlay tag = resolveTagChallenge(runner, i + 1, 4, spd,
                                                   fielderArm, result, twoOuts);
+                // With two outs the runner is off on contact, so the coach waives the slack.
                 const double pChallenge = timedAdvanceProbability(
-                    tag, pScore, twoOuts ? 0.065 : 0.02, 0.88);
+                    tag, pScore, twoOuts ? 0.065 : 0.02, 0.88, twoOuts ? -0.30 : 0.0);
                 if (random_.chance(pChallenge)) {
                     DefensiveDecision decision = chooseDefensiveDecision(
                         {makeThrowOption(tag, 1.0, 0.30)},
