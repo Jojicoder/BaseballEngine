@@ -25,6 +25,7 @@ void GameEngine::advanceRunnersForWalk(PlayResult& result) {
 }
 
 void GameEngine::advanceAllRunnersOneBase(const std::string& reason) {
+    disengagements_ = 0;
     if (state_.bases[2].has_value()) {
         const std::string runner = *state_.bases[2];
         state_.bases[2].reset();
@@ -57,9 +58,13 @@ void GameEngine::checkPickoff() {
         // The pitcher holds fast runners closer, so the attempt rate scales with
         // the runner's speed: about 0.4x for the slowest, 1.0x at 55, 2.4x for the fastest.
         const double threat = std::clamp(1.0 + (runnerSpd - 55) * 0.035, 0.4, 2.4);
-        const double attemptProb = ((baseIdx == 0) ? 0.0025 : 0.0006) * threat * (1.0 + 0.5 * hold);
+        // After two throws a pitcher rarely risks a third: it must get the runner or it is a balk.
+        const bool limited = rules_.pickoffLimit > 0 && disengagements_ >= rules_.pickoffLimit;
+        const double attemptProb = ((baseIdx == 0) ? 0.0025 : 0.0006) * threat * (1.0 + 0.5 * hold)
+                                 * (limited ? 0.15 : 1.0);
         if (!random_.chance(attemptProb)) continue;
         battingBoxScore().pickoffAttempts++;
+        disengagements_++;
 
         const int afterPitch = static_cast<int>(currentAtBat_.pitchLogs.size());
         const FieldPosition targetPos = (baseIdx == 0) ? FieldPosition::FirstBase
@@ -81,6 +86,8 @@ void GameEngine::checkPickoff() {
                 "PO: " + runner + " picked off at " + std::to_string(baseNum) + "B!"});
             currentAtBat_.baseRunningEvents.push_back({
                 BaseRunningEventType::PickoffOut, runner, baseNum, baseNum, false, afterPitch});
+        } else if (limited) {
+            applyBalk();
         } else {
             logs_.push_back(GameLog{state_.inning, state_.isTop,
                 "PO attempt: " + runner + " safe at " + std::to_string(baseNum) + "B."});
@@ -144,6 +151,7 @@ void GameEngine::checkStolenBase() {
                                        0.001,
                                        0.16);
         if (!random_.chance(prob * 0.35)) return;
+        disengagements_ = 0; // the runners move, so the pitcher gets two more throws
 
         const std::string baseName = (toBase == 2) ? "2B" : "3B";
         battingBoxScore().stolenBaseAttempts++;
@@ -315,7 +323,11 @@ void GameEngine::checkBalk() {
                         || state_.bases[2].has_value();
     if (!runnersOn) return;
 
-    if (random_.chance(0.00058)) {
+    if (random_.chance(0.00058)) applyBalk();
+}
+
+void GameEngine::applyBalk() {
+    {
         pitchingBoxScore().balks++;
         logs_.push_back(GameLog{state_.inning, state_.isTop, "Balk! All runners advance."});
         const int after = static_cast<int>(currentAtBat_.pitchLogs.size());

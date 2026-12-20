@@ -494,6 +494,13 @@ DefenseAlignment applyDefensiveShift(DefenseAlignment a, const Player& batter) {
     f[7].startPosition.x += ofShiftFt * 0.25;   // CF
     f[8].startPosition.x += ofShiftFt * 0.5;    // RF
 
+    // MLB rule: two infielders stay on each side of second base, on the infield dirt.
+    constexpr double minSide = 3.0; // ft from the line through second base
+    f[3].startPosition.x = std::max(f[3].startPosition.x, minSide);
+    f[2].startPosition.x = std::max(f[2].startPosition.x, minSide);
+    f[5].startPosition.x = std::min(f[5].startPosition.x, -minSide);
+    f[4].startPosition.x = std::min(f[4].startPosition.x, -minSide);
+
     return a;
 }
 

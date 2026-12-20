@@ -197,6 +197,7 @@ private:
     void checkStolenBase();
     void checkWildPitchPassedBall();
     void checkBalk();
+    void applyBalk();
     void scoreRunner(PlayResult& result, const std::string& runnerName);
     void recordPitchingPlay(const PlayResult& result);
     void recordDefensivePlay(const PlayResult& result);
@@ -289,6 +290,7 @@ private:
     // 1球ずつモード用
     AtBatState currentAtBat_;
     bool atBatInProgress_ = false;
+    int disengagements_ = 0; // pickoff throws this plate appearance since the last runner advance
     std::optional<PlayResult> pendingAtBatResult_;
     std::vector<BaseRunningEvent> latestBaseRunningEvents_;
 };

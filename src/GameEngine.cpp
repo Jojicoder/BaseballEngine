@@ -1884,6 +1884,7 @@ bool GameEngine::simulateNextPitch() {
             if (histIt != batterHistory_.end()) currentAtBat_.batterHistory = histIt->second;
         }
         atBatInProgress_ = true;
+        disengagements_ = 0;
     }
 
     // 投球前イベント: ボーク、牽制、盗塁

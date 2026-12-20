@@ -702,6 +702,11 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
     }
 
     joji::GameRules rules;
+    if (season >= 2027) {
+        // MLB rules: extra innings run until someone wins; two pickoff throws a plate appearance.
+        rules.maxInnings = 99;
+        rules.pickoffLimit = 2;
+    }
     std::vector<std::string> injured;
     if (season >= 2028 && restDays) {
         // Independent calendar windows let incremental exports start on any date.

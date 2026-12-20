@@ -8,6 +8,10 @@ struct GameRules {
     bool useExtraInningTiebreaker = true;
     int tiebreakerStartInning = 10;
     int rainAfterInning = 0;
+    // MLB rule since 2022: a pitcher may disengage from the rubber (pickoff throw or
+    // step-off) twice per plate appearance; a third that fails to retire the runner is a
+    // balk. 0 turns the limit off.
+    int pickoffLimit = 0;
 };
 
 } // namespace joji
