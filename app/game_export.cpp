@@ -7,6 +7,9 @@
 //   ./JojiGameExport --season 2026 --playoffs --out-dir public/jbl/seasons/2026
 //   ./JojiGameExport --season 2027 --draft [--draft-seed N] --incremental --out-dir public/jbl/seasons/2027
 //
+// From 2027, --incremental fixes the season's fixtures in <out-dir>/schedule.tsv on January 1
+// of that year (or right away with --fix-schedule) and reads them from there afterwards.
+//
 // --playoffs needs the full regular season in <out-dir>/schedule-log.tsv. It writes
 // playoffs.json and playoffs/games/*.json without touching season.json or
 // games/index.json (so regular-season standings are unaffected).
@@ -59,6 +62,7 @@ struct CliOptions {
     bool incremental = false;
     bool playoffs = false;
     bool draft = false;
+    bool fixSchedule = false;   // write schedule.tsv now instead of waiting for January 1
     std::optional<unsigned> draftSeed;
     int season = 2026;
     int limit = 0;
@@ -1000,7 +1004,7 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
 // from `season` alone. Cheap: no simulation happens here, so incremental export
 // can call this every run just to know "what game N is" without re-playing games
 // that were already exported on a previous day.
-std::vector<PendingGame> buildSchedule(const std::vector<joji::Team>& teams, int season) {
+std::vector<PendingGame> buildLegacySchedule(const std::vector<joji::Team>& teams, int season) {
     const int teamCount = static_cast<int>(teams.size());
     std::vector<int> allTeamIndices;
     allTeamIndices.reserve(teams.size());
@@ -1058,6 +1062,195 @@ std::vector<PendingGame> buildSchedule(const std::vector<joji::Team>& teams, int
     }
 
     return scheduled;
+}
+
+// From 2027 the regular season is played in three-game series.
+//
+// Every team plays one series per slot, so a slot is 9 pairings of the 18 teams. A team has
+// 54 series: 30 inside its league (6 against each of 5 rivals) and 24 against the other two
+// leagues (2 against each of 12 teams), half of them at home. The slots are laid out on the
+// calendar with the off days spread evenly, and the All-Star break always falls between two
+// series. Deterministic from `season` alone, like the legacy schedule.
+std::vector<PendingGame> buildSeriesSchedule(const std::vector<joji::Team>& teams, int season) {
+    constexpr int kSeriesLength = 3;
+    constexpr int kIntraSeriesPerPair = 6;   // 18 games
+    constexpr int kInterSeriesPerPair = 2;   //  6 games
+    const int teamCount = static_cast<int>(teams.size());
+
+    std::vector<int> allTeamIndices;
+    std::map<joji::League, std::vector<int>> byLeague;
+    std::vector<int> leagueOf(static_cast<std::size_t>(teamCount), 0);
+    for (int i = 0; i < teamCount; ++i) {
+        allTeamIndices.push_back(i);
+        const joji::League league = teams[static_cast<std::size_t>(i)].league();
+        byLeague[league].push_back(i);
+        leagueOf[static_cast<std::size_t>(i)] = static_cast<int>(league);
+    }
+
+    // Each pairing appears once in a full round robin of all teams, and once more per
+    // inner round of the leagues' own round robins.
+    const auto allRounds = roundRobinRounds(allTeamIndices);
+    std::vector<std::vector<std::pair<int, int>>> leagueRounds;
+    for (std::size_t round = 0; round + 1 < byLeague.begin()->second.size(); ++round) {
+        std::vector<std::pair<int, int>> combined;
+        for (const auto& entry : byLeague) {
+            const auto rounds = roundRobinRounds(entry.second);
+            combined.insert(combined.end(), rounds[round].begin(), rounds[round].end());
+        }
+        leagueRounds.push_back(combined);
+    }
+
+    // std::shuffle gives different orders in different standard libraries, so shuffle by
+    // hand from mt19937, which is the same everywhere. The calendar then comes out the same
+    // on every machine that exports the season.
+    std::mt19937 rng(static_cast<uint32_t>(season * 2654435761u));
+    using Slot = std::vector<std::pair<int, int>>;
+    auto shuffleInPlace = [&](auto& items) {
+        for (std::size_t i = items.size(); i > 1; --i) {
+            std::swap(items[i - 1], items[static_cast<std::size_t>(rng() % i)]);
+        }
+    };
+    auto shuffled = [&](std::vector<Slot> rounds) {
+        shuffleInPlace(rounds);
+        return rounds;
+    };
+    auto sameRivalTwiceInARow = [&](const std::vector<Slot>& slots) {
+        std::vector<int> previous(static_cast<std::size_t>(teamCount), -1);
+        for (const auto& slot : slots) {
+            for (const auto& pair : slot) {
+                if (previous[static_cast<std::size_t>(pair.first)] == pair.second) return true;
+                if (previous[static_cast<std::size_t>(pair.second)] == pair.first) return true;
+            }
+            for (const auto& pair : slot) {
+                previous[static_cast<std::size_t>(pair.first)] = pair.second;
+                previous[static_cast<std::size_t>(pair.second)] = pair.first;
+            }
+        }
+        return false;
+    };
+
+    // Full round robin, two rounds of league play, full round robin again, two more.
+    // Shuffled until no team meets the same rival in back-to-back series.
+    std::vector<Slot> slots;
+    for (int attempt = 0; attempt < 5000; ++attempt) {
+        slots.clear();
+        for (int block = 0; block < kInterSeriesPerPair; ++block) {
+            for (auto& slot : shuffled(allRounds)) slots.push_back(std::move(slot));
+            for (int cycle = 0; cycle < (kIntraSeriesPerPair - kInterSeriesPerPair) / kInterSeriesPerPair; ++cycle) {
+                for (auto& slot : shuffled(leagueRounds)) slots.push_back(std::move(slot));
+            }
+        }
+        if (!sameRivalTwiceInARow(slots)) break;
+    }
+
+    // Home and away: each pairing splits its series evenly. Within that, the team that has
+    // been on the road longest hosts, which keeps home stands and road trips short. Several
+    // tries with different tie-breaks; the one with the shortest stands and trips wins.
+    auto pairKey = [&](int a, int b) { return std::min(a, b) * teamCount + std::max(a, b); };
+    std::vector<std::vector<PendingGame>> slotGames;
+    int bestScore = -1;
+    for (uint32_t attempt = 0; attempt < 300; ++attempt) {
+        std::mt19937 tryRng(static_cast<uint32_t>(season) * 7919u + attempt);
+        auto shuffleTry = [&](auto& items) {
+            for (std::size_t i = items.size(); i > 1; --i) {
+                std::swap(items[i - 1], items[static_cast<std::size_t>(tryRng() % i)]);
+            }
+        };
+        std::map<int, std::pair<int, int>> homeLeft;   // key -> {home left for lower team, for higher}
+        for (int a = 0; a < teamCount; ++a) {
+            for (int b = a + 1; b < teamCount; ++b) {
+                const int n = leagueOf[static_cast<std::size_t>(a)] == leagueOf[static_cast<std::size_t>(b)]
+                    ? kIntraSeriesPerPair : kInterSeriesPerPair;
+                homeLeft[pairKey(a, b)] = {n / 2, n / 2};
+            }
+        }
+        std::vector<int> homeRun(static_cast<std::size_t>(teamCount), 0);   // + home, - away
+        std::vector<std::vector<PendingGame>> games(slots.size());
+        int longest = 0;
+        int longStretches = 0;
+        for (std::size_t s = 0; s < slots.size(); ++s) {
+            Slot pairs = slots[s];
+            shuffleTry(pairs);
+            for (const auto& pair : pairs) {
+                const int a = std::min(pair.first, pair.second);
+                const int b = std::max(pair.first, pair.second);
+                auto& left = homeLeft[pairKey(a, b)];
+                bool aHome;
+                if (left.first == 0) aHome = false;
+                else if (left.second == 0) aHome = true;
+                else {
+                    // The team that has been away the longest (most negative run) hosts.
+                    const int aRun = homeRun[static_cast<std::size_t>(a)];
+                    const int bRun = homeRun[static_cast<std::size_t>(b)];
+                    aHome = aRun != bRun ? aRun < bRun : (tryRng() & 1u) != 0u;
+                }
+                (aHome ? left.first : left.second)--;
+                const int home = aHome ? a : b;
+                const int away = aHome ? b : a;
+                int& homeState = homeRun[static_cast<std::size_t>(home)];
+                int& awayState = homeRun[static_cast<std::size_t>(away)];
+                homeState = homeState > 0 ? homeState + 1 : 1;
+                awayState = awayState < 0 ? awayState - 1 : -1;
+                longest = std::max({longest, homeState, -awayState});
+                if (homeState == 4 || -awayState == 4) ++longStretches;
+                games[s].push_back(PendingGame{away, home, 0});
+            }
+        }
+        const int score = longest * 10000 + longStretches;
+        if (bestScore < 0 || score < bestScore) {
+            bestScore = score;
+            slotGames = std::move(games);
+        }
+    }
+
+    // Calendar: share the series out over the stretches between breaks in proportion to
+    // their length, and spread each stretch's off days evenly between its series.
+    const auto segments = joji::seasonDates(season).playingSegments();
+    int totalDays = 0;
+    for (const auto& seg : segments) totalDays += seg.second;
+    std::vector<int> seriesIn(segments.size(), 0);
+    {
+        const int total = static_cast<int>(slots.size());
+        std::vector<std::pair<double, std::size_t>> remainders;
+        int given = 0;
+        for (std::size_t i = 0; i < segments.size(); ++i) {
+            const double exact = static_cast<double>(total) * segments[i].second / totalDays;
+            seriesIn[i] = static_cast<int>(exact);
+            given += seriesIn[i];
+            remainders.push_back({exact - seriesIn[i], i});
+        }
+        std::sort(remainders.begin(), remainders.end(),
+                  [](const auto& l, const auto& r) {
+                      return l.first != r.first ? l.first > r.first : l.second < r.second;
+                  });
+        for (std::size_t i = 0; given < total && i < remainders.size(); ++i, ++given) {
+            seriesIn[remainders[i].second]++;
+        }
+    }
+
+    std::vector<PendingGame> scheduled;
+    scheduled.reserve(kExpectedSeasonGames);
+    std::size_t nextSlot = 0;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const int count = seriesIn[i];
+        const int offDays = segments[i].second - count * kSeriesLength;
+        for (int j = 0; j < count; ++j, ++nextSlot) {
+            const int offsBefore = count > 1 ? (j * offDays) / (count - 1) : 0;
+            const int firstDay = segments[i].first + j * kSeriesLength + offsBefore;
+            for (int d = 0; d < kSeriesLength; ++d) {
+                for (PendingGame game : slotGames[nextSlot]) {
+                    game.dayIndex = firstDay + d;
+                    scheduled.push_back(game);
+                }
+            }
+        }
+    }
+    return scheduled;
+}
+
+// 2026 keeps its published one-game-a-day layout; later seasons play three-game series.
+std::vector<PendingGame> buildSchedule(const std::vector<joji::Team>& teams, int season) {
+    return season >= 2027 ? buildSeriesSchedule(teams, season) : buildLegacySchedule(teams, season);
 }
 
 // Replays (cheaply, no simulation) the starter-rotation counters for every
@@ -1137,6 +1330,76 @@ std::string scheduleLogLine(const GameExport& g) {
         << g.homeScore << '\t' << g.gameFile << '\t' << g.winPitcher << '\t' << g.lossPitcher
         << '\t' << g.savePitcher;
     return out.str();
+}
+
+// From 2027 the fixture list is written to <out-dir>/schedule.tsv on January 1 of the season
+// (the first export run of that year) and read back from then on, so changing the scheduler
+// later can never move games that are still to be played. Until then the schedule is just
+// drawn from the code and can still change. `fixNow` (--fix-schedule) writes it right away.
+// Columns: game number, playing-day index, date, away team, home team.
+// Delete the file (or run the workflow in rebuild mode) to draw the season again.
+// 2026 keeps deriving its schedule from the code, as it was published.
+std::vector<PendingGame> loadOrCreateSchedule(const std::filesystem::path& outDir,
+                                              const std::vector<joji::Team>& teams,
+                                              int season,
+                                              bool fixNow) {
+    if (season < 2027) return buildSchedule(teams, season);
+
+    const std::filesystem::path path = outDir / "schedule.tsv";
+    std::ifstream in(path);
+    if (!in) {
+        const std::vector<PendingGame> built = buildSchedule(teams, season);
+        const bool seasonYearReached = todayDate() >= std::to_string(season) + "-01-01";
+        if (!fixNow && !seasonYearReached) return built;
+        std::ostringstream out;
+        for (std::size_t i = 0; i < built.size(); ++i) {
+            out << (i + 1) << '\t' << built[i].dayIndex << '\t' << dateForDay(season, built[i].dayIndex)
+                << '\t' << teams[static_cast<std::size_t>(built[i].awayIdx)].name()
+                << '\t' << teams[static_cast<std::size_t>(built[i].homeIdx)].name() << '\n';
+        }
+        std::filesystem::create_directories(outDir);
+        std::ofstream file(path);
+        if (!file) throw std::runtime_error("Unable to write " + path.string());
+        file << out.str();
+        std::cerr << "Fixed the " << season << " schedule (" << built.size() << " games) in " << path.string() << ".\n";
+        return built;
+    }
+
+    std::map<std::string, int> indexByName;
+    for (std::size_t i = 0; i < teams.size(); ++i) indexByName[teams[i].name()] = static_cast<int>(i);
+
+    std::vector<PendingGame> scheduled;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        std::vector<std::string> cols;
+        std::stringstream ss(line);
+        std::string cell;
+        while (std::getline(ss, cell, '\t')) cols.push_back(cell);
+        const std::string where = path.string() + " line " + std::to_string(scheduled.size() + 1);
+        if (cols.size() != 5) throw std::runtime_error(where + ": expected 5 columns");
+        if (std::stoi(cols[0]) != static_cast<int>(scheduled.size()) + 1) {
+            throw std::runtime_error(where + ": game numbers must run 1, 2, 3, ...");
+        }
+        const auto away = indexByName.find(cols[3]);
+        const auto home = indexByName.find(cols[4]);
+        if (away == indexByName.end() || home == indexByName.end()) {
+            throw std::runtime_error(where + ": unknown team");
+        }
+        PendingGame game;
+        game.dayIndex = std::stoi(cols[1]);
+        game.awayIdx = away->second;
+        game.homeIdx = home->second;
+        if (dateForDay(season, game.dayIndex) != cols[2]) {
+            throw std::runtime_error(where + ": date does not match the season calendar");
+        }
+        scheduled.push_back(game);
+    }
+    if (static_cast<int>(scheduled.size()) != kExpectedSeasonGames) {
+        throw std::runtime_error(path.string() + ": expected " + std::to_string(kExpectedSeasonGames)
+                                 + " games, found " + std::to_string(scheduled.size()));
+    }
+    return scheduled;
 }
 
 std::vector<GameExport> readScheduleLog(const std::filesystem::path& path) {
@@ -1302,6 +1565,8 @@ CliOptions parseArgs(int argc, char* argv[]) {
             opts.outDir = argv[++i];
         } else if (arg == "--limit" && i + 1 < argc) {
             opts.limit = std::stoi(argv[++i]);
+        } else if (arg == "--fix-schedule") {
+            opts.fixSchedule = true;
         } else if (arg == "--through" && i + 1 < argc) {
             opts.through = argv[++i];
         } else if (!arg.empty() && arg[0] != '-') {
@@ -1642,7 +1907,7 @@ int main(int argc, char* argv[]) {
             std::vector<GameExport> exported = readScheduleLog(scheduleLogPath);
             const int alreadyExported = static_cast<int>(exported.size());
 
-            const auto scheduled = buildSchedule(teams, opts.season);
+            const auto scheduled = loadOrCreateSchedule(root, teams, opts.season, opts.fixSchedule);
             if (alreadyExported >= static_cast<int>(scheduled.size())) {
                 std::cerr << "Season " << opts.season << " already fully exported ("
                           << alreadyExported << " games).\n";

@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace joji {
@@ -81,6 +82,29 @@ struct SeasonDates {
             if (!isNoGameDay(day)) ++count;
         }
         return count;
+    }
+
+    // Runs of playing days with no break between them, as (first index, length). A break
+    // such as the All-Star Game splits the season into two.
+    std::vector<std::pair<int, int>> playingSegments() const {
+        std::vector<std::pair<int, int>> segments;
+        const long open = seasondates_detail::parse(openingDay);
+        const long last = seasondates_detail::parse(lastDay);
+        int index = 0;
+        bool inRun = false;
+        for (long day = open; day <= last; ++day) {
+            if (isNoGameDay(day)) {
+                inRun = false;
+                continue;
+            }
+            if (!inRun) {
+                segments.push_back({index, 0});
+                inRun = true;
+            }
+            ++segments.back().second;
+            ++index;
+        }
+        return segments;
     }
 
     // Date of the Nth playing day (0-based).

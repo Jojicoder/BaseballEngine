@@ -18,6 +18,15 @@ constexpr double kPi = 3.14159265358979323846;
 // (see docs/improvement-list.md).
 constexpr double kRatingPerTier = 0.6;
 
+// From the 2028 offseason growth is wilder (see `wide` in progressed()): more spread in a normal
+// year, plus rare breakouts, slumps, leaps and stalls.  2027 keeps the narrow version it was
+// published with.
+constexpr int kWideFromSeason = 2028;
+constexpr double kBreakoutChance = 0.07;
+constexpr double kSlumpChance = 0.07;
+constexpr double kLeapChance = 0.10;
+constexpr double kStallChance = 0.08;
+
 double normal(Random& rng, double mean, double sd) {
     const double u1 = rng.real(1e-9, 1.0);
     const double u2 = rng.real(0.0, 1.0);
@@ -63,7 +72,7 @@ std::vector<StatRef> statsFor(const Player& p, int age) {
 
 bool isDeveloping(const Player& p) { return p.potential > p.readiness; }
 
-Player progressed(const Player& before, Random& rng) {
+Player progressed(const Player& before, Random& rng, bool wide) {
     Player p = before;
     p.age = before.age + 1;
     const auto stats = statsFor(p, p.age);
@@ -71,7 +80,14 @@ Player progressed(const Player& before, Random& rng) {
     if (isDeveloping(before)) {
         // Close part of the gap to the ceiling each year (about 40% plus a point of luck).
         const int gap = before.potential - before.readiness;
-        const int gain = std::clamp(static_cast<int>(std::lround(gap * 0.4 + normal(rng, 1.0, 1.5))), 0, gap);
+        double rawGain = gap * 0.4 + normal(rng, 1.0, wide ? 2.2 : 1.5);
+        if (wide) {
+            // Some prospects take a leap, others stall for a year.
+            const double roll = rng.real(0.0, 1.0);
+            if (roll < kLeapChance) rawGain += gap * 0.35;
+            else if (roll < kLeapChance + kStallChance) rawGain = 0.0;
+        }
+        const int gain = std::clamp(static_cast<int>(std::lround(rawGain)), 0, gap);
         p.readiness = before.readiness + gain;
         for (const auto& s : stats) {
             p.*(s.field) = clampRating(before.*(s.field) + kRatingPerTier * gain + normal(rng, 0.0, 1.0));
@@ -80,9 +96,19 @@ Player progressed(const Player& before, Random& rng) {
         return p;
     }
 
-    const double shared = normal(rng, 0.0, 0.8);  // a good or bad year for the whole player
+    double shared = normal(rng, 0.0, wide ? 1.6 : 0.8);  // a good or bad year for the whole player
+    if (wide) {
+        // Now and then a player breaks out or falls off a cliff.  The older he is, the
+        // likelier the fall, so the league does not drift upward.
+        const double roll = rng.real(0.0, 1.0);
+        const double breakout = p.age >= 34 ? 0.02 : kBreakoutChance;
+        const double slump = p.age >= 34 ? 0.12 : kSlumpChance;
+        if (roll < breakout) shared += rng.real(2.5, 5.5);
+        else if (roll < breakout + slump) shared -= rng.real(2.5, 5.5);
+    }
+    const double statNoise = wide ? 1.1 : 0.8;
     for (const auto& s : stats) {
-        const double delta = ageCurve(p.age) + s.extra + shared + normal(rng, 0.0, 0.8);
+        const double delta = ageCurve(p.age) + s.extra + shared + normal(rng, 0.0, statNoise);
         p.*(s.field) = clampRating(before.*(s.field) + delta);
     }
     return p;
@@ -113,7 +139,7 @@ std::vector<Team> advanceOneYear(const std::vector<Team>& teams,
                     out.push_back(player);
                     continue;
                 }
-                Player next = progressed(player, rng);
+                Player next = progressed(player, rng, config.season >= kWideFromSeason);
                 ProgressionChange change;
                 change.team = team.name();
                 change.player = player.name;
