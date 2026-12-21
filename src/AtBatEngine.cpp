@@ -300,9 +300,9 @@ void AtBatEngine::resolveAbs(PitchLog& log, const Player& batter, const Player& 
     const double close = std::clamp((0.12 - d) / 0.06, 0.0, 1.0);
     double p;
     if (wrong) {
-        p = std::clamp(0.40 + 2.0 * d, 0.40, 0.70) * close * scarce * std::clamp(lev, 0.6, 1.4);
+        p = std::clamp(0.35 + 2.0 * d, 0.35, 0.65) * close * scarce * std::clamp(lev, 0.6, 1.4);
     } else {
-        p = 0.08 * close * scarce * lev * (batterSide && count.strikes == 2 ? 3.0 : 1.0);
+        p = 0.15 * close * scarce * lev * (batterSide && count.strikes == 2 ? 3.0 : 1.0);
     }
     if (batterSide) p *= std::clamp(1.0 + (batter.eye - 50) * 0.008, 0.7, 1.35);
     if (!random.chance(std::clamp(p, 0.0, 0.97))) return;
