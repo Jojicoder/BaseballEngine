@@ -284,9 +284,14 @@ void AtBatEngine::resolveAbs(PitchLog& log, const Player& batter, const Player& 
     const int left = abs_->remaining[team];
     if (left <= 0) return;
 
-    const double d = std::min({std::abs(std::abs(log.pitch.locationX) - ZoneHalfWidth),
-                               std::abs(log.pitch.locationZ - ZoneBottom),
-                               std::abs(log.pitch.locationZ - ZoneTop)});
+    // Distance to the edge of the zone: straight-line distance from outside it (so a pitch far
+    // below the zone is far from it even when it lines up with a side edge), nearest edge from inside.
+    const double outX = std::abs(log.pitch.locationX) - ZoneHalfWidth;
+    const double outZ = log.pitch.locationZ < ZoneBottom ? ZoneBottom - log.pitch.locationZ
+                      : log.pitch.locationZ > ZoneTop ? log.pitch.locationZ - ZoneTop : 0.0;
+    const double d = (outX > 0.0 || outZ > 0.0)
+        ? std::hypot(std::max(outX, 0.0), outZ)
+        : std::min({-outX, log.pitch.locationZ - ZoneBottom, ZoneTop - log.pitch.locationZ});
     const bool wrong = call != truth;
     const double lev = abs_->leverage;
     const double scarce = left == 1 ? 0.65 : 1.0;                  // saves the last one for later
