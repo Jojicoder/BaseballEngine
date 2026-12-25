@@ -168,6 +168,21 @@ private:
     std::map<std::string, Responsibility> responsibility_;
     int missedOuts_ = 0;
     void recordRunnerOut();
+    // Speed of a runner in the batting lineup; 55 (average) if not found.
+    int runnerSpeed(const std::string& name);
+    // Arm of a fielder on the field; 128 (average, unscaled) if not found.
+    double fielderArmByName(const std::string& name, double scale = 1.0) const;
+    double fielderArmAt(FieldPosition position) const;
+    // Moves up the runners on second and third who are forced by the man behind them.
+    // batter is credited with the RBI, or nullptr when none is (double play).
+    void advanceForcedRunners(PlayResult& result, int outsOnPlay, PlayerBoxScore* batter,
+                              const std::string& strandedText, const std::string& scoredText);
+    void advanceRunnersOnBunt(PlayResult& result, PlayerBoxScore* batter);
+    void recordStolenBase(const std::string& runner, int fromBase, int toBase,
+                          const std::string& logSuffix, int afterPitch);
+    void recordCaughtStealing(const std::string& runner, int fromBase, int toBase, int afterPitch);
+    void addAdvanceEvents(BaseRunningEventType type, int afterPitch);
+    static std::string baseLabel(int base);
     void refreshDefense(Team& team);
     PlayResult buildPlayResult(const AtBatState& atBat);
     PlayResult applyPlay(const PlayResult& rawResult);

@@ -1625,8 +1625,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                 && fieldTime + third / 22.0 + turn + 0.34 + 180.0 / 135.0 < arrival
                 && random_.chance(0.023);
             double runnerTime = 3.65;
-            if (force) for (const auto& player : battingTeam().lineup())
-                if (player.name == *state_.bases[0]) runnerTime -= (player.speed - 55) * 0.011;
+            if (force) runnerTime -= (runnerSpeed(*state_.bases[0]) - 55) * 0.011;
             const bool dpEligible = force && !tpEligible && fieldTime + feed + 0.5 < runnerTime
                 && random_.chance(std::clamp(0.318 + (arrival - relay - 0.65) * 0.24, 0.02, 0.90));
 
@@ -1686,23 +1685,9 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                 // Cascade: forcing the 1st-base runner to 2nd also forces
                 // anyone ahead of them in an unbroken chain back to 1st.
                 // No RBI is ever credited on a GIDP, run or no run.
-                if (state_.bases[1].has_value()) {
-                    const std::string runnerFromSecond = *state_.bases[1];
-                    state_.bases[1].reset();
-                    if (state_.bases[2].has_value()) {
-                        const std::string runnerFromThird = *state_.bases[2];
-                        state_.bases[2].reset();
-                        if (isInningEndingForce(result.outsRecorded)) {
-                            result.events.push_back(
-                                runnerFromThird + " is stranded — the double play ends the inning.");
-                        } else {
-                            scoreRunner(result, runnerFromThird);
-                            result.events.push_back(runnerFromThird + " scores, forced home on the double play.");
-                        }
-                    }
-                    state_.bases[2] = runnerFromSecond;
-                    result.events.push_back(runnerFromSecond + " forced to third.");
-                }
+                advanceForcedRunners(result, result.outsRecorded, nullptr,
+                                     " is stranded — the double play ends the inning.",
+                                     " scores, forced home on the double play.");
             } else if (fcEligible) {
                 // フィルダースチョイス: 守備が2塁へ送球 → 打者が1塁へ
                 const std::string runner1B = *state_.bases[0];
@@ -1719,24 +1704,9 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
 
                 // Same force cascade as above: the runner put out at 2nd was
                 // also forcing anyone ahead of them to move up.
-                if (state_.bases[1].has_value()) {
-                    const std::string runnerFromSecond = *state_.bases[1];
-                    state_.bases[1].reset();
-                    if (state_.bases[2].has_value()) {
-                        const std::string runnerFromThird = *state_.bases[2];
-                        state_.bases[2].reset();
-                        if (isInningEndingForce(result.outsRecorded)) {
-                            result.events.push_back(
-                                runnerFromThird + " is stranded — the force at second ends the inning.");
-                        } else {
-                            scoreRunner(result, runnerFromThird);
-                            if (batter) { batter->rbi += 1; }
-                            result.events.push_back(runnerFromThird + " scores, forced home.");
-                        }
-                    }
-                    state_.bases[2] = runnerFromSecond;
-                    result.events.push_back(runnerFromSecond + " forced to third.");
-                }
+                advanceForcedRunners(result, result.outsRecorded, batter,
+                                     " is stranded — the force at second ends the inning.",
+                                     " scores, forced home.");
             } else {
                 result.outsRecorded = 1;
                 result.runnerOuts.push_back({result.batterName, 0, 1, true});
@@ -1752,24 +1722,9 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                 if (state_.bases[0].has_value()) {
                     const std::string runnerFromFirst = *state_.bases[0];
                     state_.bases[0].reset();
-                    if (state_.bases[1].has_value()) {
-                        const std::string runnerFromSecond = *state_.bases[1];
-                        state_.bases[1].reset();
-                        if (state_.bases[2].has_value()) {
-                            const std::string runnerFromThird = *state_.bases[2];
-                            state_.bases[2].reset();
-                            if (isInningEndingForce(result.outsRecorded)) {
-                                result.events.push_back(
-                                    runnerFromThird + " is stranded — the force at first is the third out.");
-                            } else {
-                                scoreRunner(result, runnerFromThird);
-                                if (batter) { batter->rbi += 1; }
-                                result.events.push_back(runnerFromThird + " scores from third, forced home.");
-                            }
-                        }
-                        state_.bases[2] = runnerFromSecond;
-                        result.events.push_back(runnerFromSecond + " forced to third.");
-                    }
+                    advanceForcedRunners(result, result.outsRecorded, batter,
+                                         " is stranded — the force at first is the third out.",
+                                         " scores from third, forced home.");
                     state_.bases[1] = runnerFromFirst;
                     result.events.push_back(runnerFromFirst + " forced to second.");
                 } else if (state_.bases[2].has_value()) {
@@ -1793,10 +1748,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                     // lets the runner move up to third, one to the left side keeps him
                     // at second so he is not hung out between bases.
                     const std::string runnerFromSecond = *state_.bases[1];
-                    int runnerSpd = 55;
-                    for (const auto& p : battingTeam().lineup()) {
-                        if (p.name == runnerFromSecond) { runnerSpd = p.speed; break; }
-                    }
+                    const int runnerSpd = runnerSpeed(runnerFromSecond);
                     const Position fielderPos = static_cast<Position>(result.fielderId);
                     const bool rightSide = fielderPos == Position::FirstBase
                                         || fielderPos == Position::SecondBase;
@@ -1826,16 +1778,9 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                     const std::string runner = *state_.bases[2];
                     state_.bases[2].reset();
 
-                    // 走者走力
-                    int runnerSpd = 55;
-                    for (const auto& p : battingTeam().lineup()) {
-                        if (p.name == runner) { runnerSpd = p.speed; break; }
-                    }
+                    const int runnerSpd = runnerSpeed(runner);
                     // 送球外野手の肩
-                    double fArm = 128.0;
-                    for (const auto& f : pitchingDefenseAlignment().fielders) {
-                        if (f.name == result.fielderName) { fArm = f.armStrength; break; }
-                    }
+                    const double fArm = fielderArmByName(result.fielderName);
                     const double armPen  = (fArm - 128.0) * 0.006;
                     const double spdBon  = (runnerSpd - 55) * 0.003;
                     const double distBon = (result.battedBall.estimatedDistance - 280.0) * 0.0004;
@@ -1904,17 +1849,11 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
                     && state_.outs < 2
                     && state_.outs + result.outsRecorded < 3) {
                     const std::string tagRunner = *state_.bases[1];
-                    int runnerSpd = 55;
-                    for (const auto& p : battingTeam().lineup()) {
-                        if (p.name == tagRunner) { runnerSpd = p.speed; break; }
-                    }
+                    const int runnerSpd = runnerSpeed(tagRunner);
                     const double depthBon = (result.battedBall.estimatedDistance - 195.0) * 0.0025;
                     const double spdBon2  = (runnerSpd - 55) * 0.004;
                     const double pTag     = std::clamp(0.38 + depthBon + spdBon2, 0.15, 0.78);
-                    double fArm = 128.0;
-                    for (const auto& f : pitchingDefenseAlignment().fielders) {
-                        if (f.name == result.fielderName) { fArm = f.armStrength; break; }
-                    }
+                    const double fArm = fielderArmByName(result.fielderName);
                     TagPlay tag = resolveTagChallenge(tagRunner, 2, 3, runnerSpd,
                                                       fArm, result, false);
                     DefensiveDecision decision = chooseDefensiveDecision(
@@ -2031,23 +1970,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
             result.outsRecorded = 1;
             battingBoxScore().sacBunts += 1;
             if (batter) { batter->sacBunts++; }
-            // Advance runners one base (same as walk logic without batter going to 1B)
-            for (int i = 2; i >= 0; --i) {
-                const auto idx = static_cast<std::size_t>(i);
-                if (!state_.bases[idx].has_value()) continue;
-                const std::string runner = *state_.bases[idx];
-                state_.bases[idx].reset();
-                const int destination = i + 1;
-                if (destination >= 3) {
-                    scoreRunner(result, runner);
-                    if (batter) { batter->rbi += 1; }
-                } else {
-                    state_.bases[static_cast<std::size_t>(destination)] = runner;
-                    result.events.push_back(runner + " advances to "
-                        + std::to_string(destination + 1)
-                        + (destination == 0 ? "st." : destination == 1 ? "nd." : "rd."));
-                }
-            }
+            advanceRunnersOnBunt(result, batter);
             result.runnerOuts.push_back({result.batterName, 0, 1, true});
             result.throwDecision = {1, false, {1}};
             result.events.push_back("Sacrifice bunt. Batter out, runners advance.");
@@ -2060,23 +1983,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
             result.outsRecorded = 1;
             battingBoxScore().sacBunts += 1;
             if (batter) { batter->sacBunts++; }
-            // SacrificeBunt と同じ走者ループ (3B走者が必ず生還)
-            for (int i = 2; i >= 0; --i) {
-                const auto idx = static_cast<std::size_t>(i);
-                if (!state_.bases[idx].has_value()) continue;
-                const std::string runner = *state_.bases[idx];
-                state_.bases[idx].reset();
-                const int destination = i + 1;
-                if (destination >= 3) {
-                    scoreRunner(result, runner);
-                    if (batter) { batter->rbi += 1; }
-                } else {
-                    state_.bases[static_cast<std::size_t>(destination)] = runner;
-                    result.events.push_back(runner + " advances to "
-                        + std::to_string(destination + 1)
-                        + (destination == 0 ? "st." : destination == 1 ? "nd." : "rd."));
-                }
-            }
+            advanceRunnersOnBunt(result, batter);
             result.runnerOuts.push_back({result.batterName, 0, 1, true});
             result.throwDecision = {1, false, {1}};
             result.events.push_back("Squeeze bunt! Runner scores.");
@@ -2151,17 +2058,7 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
 
 void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
     // 送球した外野手の肩の強さ (arm強い = 走者刺しやすい)
-    double fielderArm = 128.0;  // LF/RF 平均 (ft, applyPlayerStats 後)
-    for (const auto& f : pitchingDefenseAlignment().fielders) {
-        if (f.name == result.fielderName) { fielderArm = f.armStrength; break; }
-    }
-
-    auto getRunnerSpeed = [&](const std::string& name) -> int {
-        for (const auto& p : battingTeam().lineup()) {
-            if (p.name == name) return p.speed;
-        }
-        return 55;
-    };
+    const double fielderArm = fielderArmByName(result.fielderName);  // LF/RF 平均 (ft, applyPlayerStats 後)
 
     // Track whether the fielder made one contested throw on the play.
     int contestedThrowBase = 0;
@@ -2198,7 +2095,7 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
         if (bases == 1) {
             if (i == 1) {
                 // 2塁走者: 単打でホームへ突っ込むか → 走力・肩・スプレー角の勝負
-                const int spd = getRunnerSpeed(runner);
+                const int spd = runnerSpeed(runner);
                 const double armPen    = (fielderArm - 128.0) * 0.007;
                 const double spdBon    = (spd - 55) * 0.006;
                 // 2アウトなら迷わず走る
@@ -2232,7 +2129,7 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
                 }
             } else if (i == 0 && !state_.bases[2].has_value()) {
                 // 1塁走者: 単打で3塁まで行くか → 走力・スプレー角 (刺殺リスクなし)
-                const int spd = getRunnerSpeed(runner);
+                const int spd = runnerSpeed(runner);
                 const double spdBon  = (spd - 55) * 0.007;
                 const double pThird  = twoOuts
                     ? std::clamp(0.44 + spdBon + sprayBon, 0.18, 0.74)
@@ -2276,7 +2173,7 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
         } else if (bases == 2) {
             if (i == 0) {
                 // 1塁走者: 二塁打でホームへ突っ込むか → 走力・肩・スプレー角
-                const int spd = getRunnerSpeed(runner);
+                const int spd = runnerSpeed(runner);
                 const double armPen    = (fielderArm - 128.0) * 0.007;
                 const double spdBon    = (spd - 55) * 0.006;
                 const double pScoreBase = twoOuts ? 0.76 : 0.54;
@@ -2330,7 +2227,7 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
             scoreRunner(result, runner);
         } else {
             state_.bases[static_cast<std::size_t>(destination)] = runner;
-            result.events.push_back(runner + " advances to " + std::to_string(destination + 1) + (destination == 0 ? "st." : destination == 1 ? "nd." : "rd."));
+            result.events.push_back(runner + " advances to " + baseLabel(destination + 1));
         }
     }
 
@@ -2341,7 +2238,7 @@ void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
     }
 
     state_.bases[static_cast<std::size_t>(bases - 1)] = result.batterName;
-    result.events.push_back(result.batterName + " reaches " + std::to_string(bases) + (bases == 1 ? "st." : bases == 2 ? "nd." : "rd."));
+    result.events.push_back(result.batterName + " reaches " + baseLabel(bases));
 
     // Set throw decision based on whether a timed tag challenge occurred.
     if (contestedThrowBase != 0) {
@@ -2374,20 +2271,7 @@ void GameEngine::advanceRunnersForError(PlayResult& result) {
     const bool twoOuts  = (state_.outs >= 2);
 
     // エラー後の送球は腕力 65% 相当に低下 (ボールの回収・体勢立て直しのため)
-    double fielderArm = 128.0;
-    for (const auto& f : pitchingDefenseAlignment().fielders) {
-        if (f.name == result.fielderName) {
-            fielderArm = f.armStrength * 0.65;
-            break;
-        }
-    }
-
-    auto getRunnerSpeed = [&](const std::string& name) -> int {
-        for (const auto& p : battingTeam().lineup()) {
-            if (p.name == name) return p.speed;
-        }
-        return 55;
-    };
+    const double fielderArm = fielderArmByName(result.fielderName, 0.65);
 
     for (int i = 2; i >= 0; --i) {
         const auto idx = static_cast<std::size_t>(i);
@@ -2395,7 +2279,7 @@ void GameEngine::advanceRunnersForError(PlayResult& result) {
 
         const std::string runner = *state_.bases[idx];
         state_.bases[idx].reset();
-        const int spd = getRunnerSpeed(runner);
+        const int spd = runnerSpeed(runner);
         int destination = i + (bigError ? 2 : 1);
         bool thrownOut = false;
 
@@ -2435,8 +2319,7 @@ void GameEngine::advanceRunnersForError(PlayResult& result) {
         } else {
             state_.bases[static_cast<std::size_t>(destination)] = runner;
             result.events.push_back(runner + " advances to "
-                + std::to_string(destination + 1)
-                + (destination == 0 ? "st." : destination == 1 ? "nd." : "rd."));
+                + baseLabel(destination + 1));
         }
     }
 
@@ -2448,6 +2331,70 @@ void GameEngine::advanceRunnersForError(PlayResult& result) {
     } else {
         state_.bases[0] = result.batterName;
     }
+}
+
+int GameEngine::runnerSpeed(const std::string& name) {
+    for (const auto& p : battingTeam().lineup()) {
+        if (p.name == name) return p.speed;
+    }
+    return 55;
+}
+
+double GameEngine::fielderArmByName(const std::string& name, double scale) const {
+    for (const auto& f : pitchingDefenseAlignment().fielders) {
+        if (f.name == name) return f.armStrength * scale;
+    }
+    return 128.0;
+}
+
+double GameEngine::fielderArmAt(FieldPosition position) const {
+    for (const auto& f : pitchingDefenseAlignment().fielders) {
+        if (f.position == position) return f.armStrength;
+    }
+    return 128.0;
+}
+
+void GameEngine::advanceForcedRunners(PlayResult& result, int outsOnPlay, PlayerBoxScore* batter,
+                                      const std::string& strandedText, const std::string& scoredText) {
+    if (!state_.bases[1].has_value()) return;
+    const std::string runnerFromSecond = *state_.bases[1];
+    state_.bases[1].reset();
+    if (state_.bases[2].has_value()) {
+        const std::string runnerFromThird = *state_.bases[2];
+        state_.bases[2].reset();
+        // MLB Rule 5.08(a): no run counts when the third out is a force.
+        if (state_.outs + outsOnPlay >= 3) {
+            result.events.push_back(runnerFromThird + strandedText);
+        } else {
+            scoreRunner(result, runnerFromThird);
+            if (batter) { batter->rbi += 1; }
+            result.events.push_back(runnerFromThird + scoredText);
+        }
+    }
+    state_.bases[2] = runnerFromSecond;
+    result.events.push_back(runnerFromSecond + " forced to third.");
+}
+
+void GameEngine::advanceRunnersOnBunt(PlayResult& result, PlayerBoxScore* batter) {
+    for (int i = 2; i >= 0; --i) {
+        const auto idx = static_cast<std::size_t>(i);
+        if (!state_.bases[idx].has_value()) continue;
+        const std::string runner = *state_.bases[idx];
+        state_.bases[idx].reset();
+        const int destination = i + 1;
+        if (destination >= 3) {
+            scoreRunner(result, runner);
+            if (batter) { batter->rbi += 1; }
+        } else {
+            state_.bases[static_cast<std::size_t>(destination)] = runner;
+            result.events.push_back(runner + " advances to " + baseLabel(destination + 1));
+        }
+    }
+}
+
+// "1st.", "2nd." or "3rd.", for the end of a play description.
+std::string GameEngine::baseLabel(int base) {
+    return std::to_string(base) + (base == 1 ? "st." : base == 2 ? "nd." : "rd.");
 }
 
 void GameEngine::recordRunnerOut() {
