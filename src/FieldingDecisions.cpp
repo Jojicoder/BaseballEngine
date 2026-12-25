@@ -11,7 +11,7 @@ namespace joji::detail {
 
 namespace {
 
-double runnerTravelSeconds(int fromBase, int toBase, int runnerSpeed, bool twoOuts) {
+double runnerTravelSeconds(int fromBase, int toBase, int runnerSpeed, bool twoOuts, bool tagUp) {
     const std::vector<AnimationPoint> path = makeRunnerPath(fromBase, toBase, 0.0);
     double distance = 0.0;
     for (std::size_t i = 1; i < path.size(); ++i) {
@@ -24,7 +24,9 @@ double runnerTravelSeconds(int fromBase, int toBase, int runnerSpeed, bool twoOu
     distance *= RealBasePathScale;
 
     const double topSpeed = std::clamp(18.5 + static_cast<double>(runnerSpeed) * 0.13, 20.8, 31.0);
-    const double acceleration = std::clamp(10.5 + static_cast<double>(runnerSpeed) * 0.09, 12.5, 21.0);
+    double acceleration = std::clamp(10.5 + static_cast<double>(runnerSpeed) * 0.09, 12.5, 21.0);
+    // A runner set on the bag can anticipate the catch and push off immediately.
+    if (tagUp) acceleration *= 1.4;
     const double accelerationTime = topSpeed / acceleration;
     const double accelerationDistance = 0.5 * acceleration * accelerationTime * accelerationTime;
     double travelTime = 0.0;
@@ -41,7 +43,7 @@ double runnerTravelSeconds(int fromBase, int toBase, int runnerSpeed, bool twoOu
     const double spdNorm = std::clamp((runnerSpeed - 50) / 50.0, -0.80, 0.80);
     const double turnPenalty = std::clamp(0.16 - spdNorm * 0.07, 0.08, 0.25);
     travelTime += static_cast<double>(turns) * turnPenalty;
-    travelTime += 0.22;
+    if (!tagUp) travelTime += 0.22;
     if (twoOuts) {
         travelTime = std::max(0.1, travelTime - 0.22);
     }
@@ -53,11 +55,13 @@ double runnerTravelSeconds(int fromBase, int toBase, int runnerSpeed, bool twoOu
 double throwArrivalSeconds(const Vector3& fieldingPoint,
                            int targetBase,
                            double fieldingTime,
-                           double fielderArm) {
+                           double fielderArm, bool tagUp) {
     const AnimationPoint from{fieldingPoint.x, fieldingPoint.y, fieldingPoint.z, 0.0};
     const AnimationPoint to = runnerBasePoint(targetBase, 0.0);
     const double throwDistance = distanceFeet(from, to);
-    const double velocity = std::clamp(108.0 + (fielderArm - 128.0) * 0.42, 95.0, 145.0);
+    double velocity = std::clamp(108.0 + (fielderArm - 128.0) * 0.42, 95.0, 145.0);
+    // Effective speed of an outfield throw after catching a fly on the move.
+    if (tagUp) velocity *= 0.90;
     // Glove-to-hand transfer and the crow hop take about 0.4 s. A throw from deep
     // in the gap is relayed through a cutoff man, which adds up to ~1.2 s.
     constexpr double TransferSeconds = 0.40;
@@ -71,17 +75,18 @@ TagPlay resolveTagChallenge(const std::string& runner,
                             int runnerSpeed,
                             double fielderArm,
                             const PlayResult& result,
-                            bool twoOuts) {
+                            bool twoOuts, bool tagUp) {
     TagPlay tag;
     tag.base = targetBase;
     tag.runnerName = runner;
-    tag.runnerArrivalTime = runnerTravelSeconds(fromBase, targetBase, runnerSpeed, twoOuts);
     const double fieldingTime = std::max(result.fielderTravelTime,
                                          result.fieldingAvailableTime);
+    tag.runnerArrivalTime = runnerTravelSeconds(fromBase, targetBase, runnerSpeed, twoOuts, tagUp);
+    if (tagUp) tag.runnerArrivalTime += std::max(0.0, fieldingTime);
     tag.ballArrivalTime = throwArrivalSeconds(result.fieldingPoint,
                                               targetBase,
                                               fieldingTime,
-                                              fielderArm);
+                                              fielderArm, tagUp);
     tag.tagTime = 0.18;
     tag.runnerSafe = !(tag.ballArrivalTime + tag.tagTime < tag.runnerArrivalTime);
     return tag;
@@ -99,6 +104,14 @@ double tagSafeMarginSeconds(const TagPlay& tag) {
 }
 
 } // namespace
+
+// The coach estimates a close race imperfectly. Taking third is worth less
+// than scoring, so require a larger lead for the same chance of being sent.
+double tagUpAttemptProbability(const TagPlay& tag) {
+    constexpr double ReadUncertaintySeconds = 0.26;
+    const double cushion = tag.base == 3 ? 0.20 : 0.0;
+    return 1.0 / (1.0 + std::exp((cushion - tagSafeMarginSeconds(tag)) / ReadUncertaintySeconds));
+}
 
 // `cushionSeconds` is how much slack the base coach wants before sending a runner. The
 // runner only goes when the throw is later than the runner by about that much.

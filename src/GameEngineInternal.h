@@ -46,10 +46,11 @@ struct DefensiveDecisionContext {
 };
 
 double throwArrivalSeconds(const Vector3& fieldingPoint, int targetBase,
-                           double fieldingTime, double fielderArm);
+                           double fieldingTime, double fielderArm, bool tagUp = false);
 TagPlay resolveTagChallenge(const std::string& runner, int fromBase, int targetBase,
                             int runnerSpeed, double fielderArm, const PlayResult& result,
-                            bool twoOuts);
+                            bool twoOuts, bool tagUp = false);
+double tagUpAttemptProbability(const TagPlay& tag);
 double timedAdvanceProbability(const TagPlay& tag, double baselineAggression,
                                double floor, double ceiling, double cushionSeconds = 0.0);
 bool runnerAttemptsTimedAdvance(const TagPlay& tag, double baselineAggression,

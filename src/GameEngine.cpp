@@ -1878,13 +1878,14 @@ bool GameEngine::applySacrificeFly(PlayResult& result, PlayerBoxScore* batter) {
     battingBoxScore().sacFlyAttempts++;    // SFA: 常にカウント
 
     TagPlay tag = resolveTagChallenge(runner, 3, 4, runnerSpd,
-                                      fArm, result, false);
+                                      fArm, result, false, rules_.tagUpAtCatch);
     DefensiveDecision decision = chooseDefensiveDecision(
         {makeThrowOption(tag, 1.0, 0.10)},
         makeDecisionContext(state_, result, 4, 0));
     result.defensiveDecision = decision;
     const bool runnerAttempts =
-        runnerAttemptsTimedAdvance(tag, pSafe, 0.06, 0.92, random_);
+        rules_.tagUpAtCatch ? random_.chance(tagUpAttemptProbability(tag))
+                            : runnerAttemptsTimedAdvance(tag, pSafe, 0.06, 0.92, random_);
     if (!runnerAttempts) {
         state_.bases[2] = runner;
         battingBoxScore().atBats += 1;
@@ -1942,12 +1943,15 @@ void GameEngine::tryTagUpFromSecond(PlayResult& result) {
     const double pTag     = std::clamp(0.38 + depthBon + spdBon2, 0.15, 0.78);
     const double fArm = fielderArmByName(result.fielderName);
     TagPlay tag = resolveTagChallenge(tagRunner, 2, 3, runnerSpd,
-                                      fArm, result, false);
+                                      fArm, result, false, rules_.tagUpAtCatch);
     DefensiveDecision decision = chooseDefensiveDecision(
         {makeThrowOption(tag, 0.20, 0.68)},
         makeDecisionContext(state_, result, 3, 0));
     result.defensiveDecision = decision;
-    if (runnerAttemptsTimedAdvance(tag, pTag, 0.03, 0.82, random_)) {
+    const bool runnerAttempts =
+        rules_.tagUpAtCatch ? random_.chance(tagUpAttemptProbability(tag))
+                            : runnerAttemptsTimedAdvance(tag, pTag, 0.03, 0.82, random_);
+    if (runnerAttempts) {
         if (!decision.holdBall && decision.chosenTargetBase == 3) {
             result.throwDecision = makeDefensiveThrowDecision(result,
                                                               decision,

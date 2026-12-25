@@ -14,6 +14,8 @@ struct GameRules {
     int pickoffLimit = 0;
     // MLB ABS challenge system: each team may challenge a ball/strike call twice a game.
     bool absChallenges = false;
+    // Start tag-ups at the catch. Older seasons use contact time for all advances.
+    bool tagUpAtCatch = false;
 };
 
 } // namespace joji

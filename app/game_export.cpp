@@ -773,6 +773,7 @@ GameExport simulateGame(const std::vector<joji::Team>& baseTeams,
         rules.maxInnings = 99;
         rules.pickoffLimit = 2;
         rules.absChallenges = true;
+        rules.tagUpAtCatch = true;
     }
     std::vector<std::string> injured;
     if (season >= 2027 && restDays) {

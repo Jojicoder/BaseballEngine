@@ -526,6 +526,41 @@ void testDraftStrategyIsPluggable() {
     CHECK(firstPickId == bestOverall);
 }
 
+// Different standard libraries produce different games for the same seed.
+void testTagUpsStartAtCatch() {
+    const auto teams = joji::allTeams();
+    joji::GameRules rules;
+    rules.tagUpAtCatch = true;
+    bool outAtHome = false;
+    bool throwToThird = false;
+    for (std::uint32_t seed = 1; seed <= 400 && !(outAtHome && throwToThird); ++seed) {
+        joji::GameEngine engine(teams[0], teams[1],
+                                joji::Random{std::optional<std::uint32_t>{seed}}, rules);
+        engine.setFastMode(true);
+        while (!engine.isComplete()) {
+            const auto play = engine.simulateNextPlay();
+            if (!play || play->type != joji::AtBatResultType::FlyOut) continue;
+            const double caught = std::max(play->fielderTravelTime, play->fieldingAvailableTime);
+            for (const auto& tag : play->tagPlays) {
+                // Even at the speed cap (31 ft/s), running 90 ft takes over 2.8 s.
+                CHECK(tag.runnerArrivalTime > caught + 2.8);
+                if (tag.base == 3) throwToThird = true;
+                if (tag.base != 4 || tag.runnerSafe) continue;
+                CHECK(tag.ballArrivalTime + tag.tagTime < tag.runnerArrivalTime);
+                CHECK(play->outsRecorded >= 2);
+                CHECK(std::any_of(play->runnerOuts.begin(), play->runnerOuts.end(),
+                    [&](const auto& out) {
+                        return out.fromBase == 3 && out.outAtBase == 4
+                            && out.runnerName == tag.runnerName && !out.forceOut;
+                    }));
+                outAtHome = true;
+            }
+        }
+    }
+    CHECK(outAtHome);
+    CHECK(throwToThird);
+}
+
 // Every game has exactly one winning and one losing pitcher (on the right teams), and the
 // winning pitcher never also gets the save.
 void testPitcherDecisions() {
@@ -842,6 +877,7 @@ int main() {
     testDraftKeepsRosterShape();
     testDraftPromotionRateIsReasonable();
     testDraftStrategyIsPluggable();
+    testTagUpsStartAtCatch();
     testPitcherDecisions();
     testProgressionDeterministicAndShaped();
     testProgressionAgeCurve();
