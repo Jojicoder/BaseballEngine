@@ -52,6 +52,7 @@ joji_add_app(JojiAnalysisRunner app/analysis_runner.cpp)
 joji_add_app(JojiSeasonRunner app/season_runner.cpp)
 joji_add_app(JojiLeagueRunner app/league_runner.cpp)
 joji_add_app(JojiPitchCheck app/pitch_scoring_check.cpp)
+joji_add_app(JojiRegressionProbe app/regression_probe.cpp)
 
 find_package(Threads REQUIRED)
 target_link_libraries(JojiSeasonRunner PRIVATE Threads::Threads)

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Golden-output regression test: exports whole seasons with fixed inputs and
-# compares a checksum of every JSON file with the recorded baseline.
+# Golden-output regression test: exports whole seasons with fixed inputs, plus
+# what the export leaves out (app/regression_probe.cpp), and compares a checksum
+# of every file with the recorded baseline.
 #
 #   tests/regression.sh            compare with the baseline (exit 1 on any change)
 #   tests/regression.sh --update   record a new baseline (only after an intended change)
@@ -27,7 +28,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 echo "Building ($KEY)..."
 cmake -S "$ROOT" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$CXX" >/dev/null
-cmake --build "$BUILD" --target JojiGameExport JojiDraftRunner -j8 >/dev/null
+cmake --build "$BUILD" --target JojiGameExport JojiDraftRunner JojiRegressionProbe -j8 >/dev/null
 
 run() { "$@" >"$OUT.log" 2>&1 || { cat "$OUT.log" >&2; rm -f "$OUT.log"; exit 1; }; rm -f "$OUT.log"; }
 
@@ -49,6 +50,9 @@ for season in 2026 2027 2028; do
     run "${export_cmd[@]}" --playoffs --through "$season-12-31"
   fi
 done
+
+echo "Probe..."
+run "$BUILD/JojiRegressionProbe" "$OUT/probe"
 
 (cd "$OUT" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256) >"$OUT.sums"
 trap 'rm -rf "$OUT" "$OUT.sums"' EXIT
