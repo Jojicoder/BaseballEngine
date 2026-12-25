@@ -1841,12 +1841,12 @@ void GameEngine::applyRoutineGroundOut(PlayResult& result, PlayerBoxScore* batte
 
 void GameEngine::applyFlyOut(PlayResult& result, PlayerBoxScore* batter) {
     // Error は resolve() が決定済み — ここはクリーンなフライアウトのみ
-    // 犠牲フライ: 3塁走者あり・0 or 1 アウト・外野フライ (200ft+)
+    // 犠牲フライ: 3塁走者あり・0 or 1 アウト・外野フライ
     const bool sacFlyEligible =
         result.fieldingOutcome == FieldingOutcomeType::Caught
         && state_.bases[2].has_value()
         && state_.outs < 2
-        && result.battedBall.estimatedDistance >= 226.0;
+        && result.battedBall.estimatedDistance >= (rules_.tagUpAtCatch ? 195.0 : 226.0);
 
     if (sacFlyEligible) {
         // A runner who holds at third ends the play: nobody else tags up.
@@ -1895,6 +1895,7 @@ bool GameEngine::applySacrificeFly(PlayResult& result, PlayerBoxScore* batter) {
         return false;
     }
 
+    if (rules_.tagUpAtCatch) result.tagUpArrival[3] = tag.runnerArrivalTime;
     if (!decision.holdBall && decision.chosenTargetBase == 4) {
         result.throwDecision = makeDefensiveThrowDecision(result,
                                                           decision,
@@ -1952,6 +1953,7 @@ void GameEngine::tryTagUpFromSecond(PlayResult& result) {
         rules_.tagUpAtCatch ? random_.chance(tagUpAttemptProbability(tag))
                             : runnerAttemptsTimedAdvance(tag, pTag, 0.03, 0.82, random_);
     if (runnerAttempts) {
+        if (rules_.tagUpAtCatch) result.tagUpArrival[2] = tag.runnerArrivalTime;
         if (!decision.holdBall && decision.chosenTargetBase == 3) {
             result.throwDecision = makeDefensiveThrowDecision(result,
                                                               decision,

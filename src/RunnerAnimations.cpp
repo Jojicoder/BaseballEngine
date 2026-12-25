@@ -180,6 +180,20 @@ std::vector<RunnerAnimation> buildRunnerAnimationsFromBases(
         runners.push_back(animation);
     }
 
+    // The viewer holds the first point until its timestamp. The decision time
+    // covers just the first leg, even when an errant throw lets the runner score.
+    for (auto& runner : runners) {
+        if (runner.fromBase != 2 && runner.fromBase != 3) continue;
+        const double arrival = result.tagUpArrival[runner.fromBase];
+        if (arrival <= 0.0 || runner.points.size() < 2) continue;
+        const double offset = arrival - runner.points[1].timeSeconds;
+        runner.points.front().timeSeconds = std::max(result.fielderTravelTime,
+                                                     result.fieldingAvailableTime);
+        for (std::size_t i = 1; i < runner.points.size(); ++i) {
+            runner.points[i].timeSeconds += offset;
+        }
+        runner.durationSeconds = runner.points.back().timeSeconds;
+    }
     return runners;
 }
 

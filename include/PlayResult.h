@@ -2,6 +2,7 @@
 
 #include "AnimationTypes.h"
 
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -137,6 +138,8 @@ struct PlayResult {
     bool badThrowExtraBase = false;
     std::vector<RunnerOut> runnerOuts;
     std::vector<TagPlay> tagPlays;
+    // Indexed by starting base. Keep the runner's time even on an uncontested advance.
+    std::array<double, 4> tagUpArrival{};
     std::vector<std::string> events;
     bool infieldFly = false;
     // Uncaught foul ball: nothing happens to the game state, the at-bat goes on.

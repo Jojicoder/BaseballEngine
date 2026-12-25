@@ -201,6 +201,9 @@ make -C app all
 # Run SFML visualizer
 make -C app sfml-run
 
+# Use catch-based tag-ups in the visualizer (2027 and later)
+./build/JojiBaseballEngineSFML --season 2027
+
 # Run League Simulation
 build/JojiLeagueRunner
 

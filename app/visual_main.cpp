@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iomanip>
 #include <optional>
 #include <sstream>
@@ -2691,7 +2692,11 @@ const std::vector<joji::PitchLog>& currentPitchLogs(const joji::GameEngine& engi
     return empty;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    joji::GameRules rules;
+    if (argc == 3 && std::string(argv[1]) == "--season") {
+        rules.tagUpAtCatch = std::atoi(argv[2]) >= 2027;
+    }
     sf::Font font;
     if (!font.openFromFile("/System/Library/Fonts/Supplemental/Arial.ttf")) {
         return 1;
@@ -2726,7 +2731,7 @@ int main() {
         return joji::GameEngine{
             teams.at(static_cast<std::size_t>(awayIdx)),
             teams.at(static_cast<std::size_t>(homeIdx)),
-            joji::Random{std::optional<std::uint32_t>{}}
+            joji::Random{std::optional<std::uint32_t>{}}, rules
         };
     };
 

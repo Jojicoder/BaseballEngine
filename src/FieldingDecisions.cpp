@@ -65,7 +65,11 @@ double throwArrivalSeconds(const Vector3& fieldingPoint,
     // Glove-to-hand transfer and the crow hop take about 0.4 s. A throw from deep
     // in the gap is relayed through a cutoff man, which adds up to ~1.2 s.
     constexpr double TransferSeconds = 0.40;
-    const double relaySeconds = std::clamp((throwDistance - 230.0) * 0.012, 0.0, 1.2);
+    // Outfield tag-ups use a cutoff even on medium throws. Include the
+    // relay man's reception, turn and release in the race to the plate.
+    const double relaySeconds = tagUp
+        ? (throwDistance > 165.0 ? 1.10 : 0.0)
+        : std::clamp((throwDistance - 230.0) * 0.012, 0.0, 1.2);
     return std::max(0.0, fieldingTime) + TransferSeconds + relaySeconds + throwDistance / velocity;
 }
 
@@ -109,7 +113,7 @@ double tagSafeMarginSeconds(const TagPlay& tag) {
 // than scoring, so require a larger lead for the same chance of being sent.
 double tagUpAttemptProbability(const TagPlay& tag) {
     constexpr double ReadUncertaintySeconds = 0.26;
-    const double cushion = tag.base == 3 ? 0.20 : 0.0;
+    const double cushion = tag.base == 3 ? 0.35 : -0.45;
     return 1.0 / (1.0 + std::exp((cushion - tagSafeMarginSeconds(tag)) / ReadUncertaintySeconds));
 }
 

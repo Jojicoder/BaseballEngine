@@ -13,6 +13,7 @@
 #include "test_support.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
@@ -533,14 +534,36 @@ void testTagUpsStartAtCatch() {
     rules.tagUpAtCatch = true;
     bool outAtHome = false;
     bool throwToThird = false;
-    for (std::uint32_t seed = 1; seed <= 400 && !(outAtHome && throwToThird); ++seed) {
+    bool scored = false;
+    bool animatedOut = false;
+    bool advancedToThird = false;
+    for (std::uint32_t seed = 1; seed <= 400 && !(outAtHome && throwToThird && scored && animatedOut && advancedToThird); ++seed) {
         joji::GameEngine engine(teams[0], teams[1],
                                 joji::Random{std::optional<std::uint32_t>{seed}}, rules);
-        engine.setFastMode(true);
+        engine.setFastMode(false);
         while (!engine.isComplete()) {
             const auto play = engine.simulateNextPlay();
             if (!play || play->type != joji::AtBatResultType::FlyOut) continue;
             const double caught = std::max(play->fielderTravelTime, play->fieldingAvailableTime);
+            for (int base : {2, 3}) {
+                const double arrival = play->tagUpArrival[base];
+                if (arrival == 0.0) continue;
+                const auto& plan = engine.latestAnimationPlan();
+                CHECK(plan.has_value());
+                if (!plan) continue;
+                const auto runner = std::find_if(plan->runners.begin(), plan->runners.end(),
+                    [base](const auto& r) { return r.fromBase == base; });
+                CHECK(runner != plan->runners.end());
+                if (runner == plan->runners.end()) continue;
+                CHECK(runner->points.size() >= 2);
+                if (runner->points.size() < 2) continue;
+                CHECK(runner->points.front().timeSeconds == caught);
+                CHECK(std::abs(runner->points[1].timeSeconds - arrival) < 1e-8);
+                CHECK(plan->totalDurationSeconds >= runner->durationSeconds);
+                if (base == 3 && runner->scored) scored = true;
+                if (base == 3 && runner->out) animatedOut = true;
+                if (base == 2 && !runner->out) advancedToThird = true;
+            }
             for (const auto& tag : play->tagPlays) {
                 // Even at the speed cap (31 ft/s), running 90 ft takes over 2.8 s.
                 CHECK(tag.runnerArrivalTime > caught + 2.8);
@@ -559,6 +582,9 @@ void testTagUpsStartAtCatch() {
     }
     CHECK(outAtHome);
     CHECK(throwToThird);
+    CHECK(scored);
+    CHECK(animatedOut);
+    CHECK(advancedToThird);
 }
 
 // Every game has exactly one winning and one losing pitcher (on the right teams), and the
