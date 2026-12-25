@@ -537,6 +537,7 @@ void testTagUpsStartAtCatch() {
     bool scored = false;
     bool animatedOut = false;
     bool advancedToThird = false;
+    bool checkedThrow = false;
     for (std::uint32_t seed = 1; seed <= 400 && !(outAtHome && throwToThird && scored && animatedOut && advancedToThird); ++seed) {
         joji::GameEngine engine(teams[0], teams[1],
                                 joji::Random{std::optional<std::uint32_t>{seed}}, rules);
@@ -564,6 +565,24 @@ void testTagUpsStartAtCatch() {
                 if (base == 3 && runner->out) animatedOut = true;
                 if (base == 2 && !runner->out) advancedToThird = true;
             }
+            // The drawn throw agrees with the call. The last throw of a play wins
+            // the drawing, so only its target is checked.
+            const auto& drawnPlan = engine.latestAnimationPlan();
+            if (drawnPlan && !drawnPlan->throws.empty()) {
+                const auto& last = drawnPlan->throws.back();
+                const double ball = last.startTimeOffset + last.durationSeconds;
+                for (const auto& tag : play->tagPlays) {
+                    if (tag.base != last.targetBase) continue;
+                    CHECK(std::abs(ball - tag.ballArrivalTime) < 1e-8);
+                    for (const auto& runner : drawnPlan->runners) {
+                        if (runner.runnerName != tag.runnerName || runner.points.size() < 2) continue;
+                        const double arrival = runner.points[1].timeSeconds;
+                        if (tag.runnerSafe) CHECK(ball + tag.tagTime >= arrival - 1e-8);
+                        else CHECK(ball + tag.tagTime < arrival);
+                        checkedThrow = true;
+                    }
+                }
+            }
             for (const auto& tag : play->tagPlays) {
                 // Even at the speed cap (31 ft/s), running 90 ft takes over 2.8 s.
                 CHECK(tag.runnerArrivalTime > caught + 2.8);
@@ -585,6 +604,7 @@ void testTagUpsStartAtCatch() {
     CHECK(scored);
     CHECK(animatedOut);
     CHECK(advancedToThird);
+    CHECK(checkedThrow);
 }
 
 // Every game has exactly one winning and one losing pitcher (on the right teams), and the

@@ -741,6 +741,29 @@ void applyBadThrowVisual(ThrowAnimation& throwAnim, const ThrowDecision& decisio
     throwAnim.offlineFeet = decision.offlineFeet;
 }
 
+// A tag-up throw is judged with its transfer, relay and on-the-run speed, so
+// draw it arriving when the judged ball does. Every leg keeps its share of the time.
+void matchJudgedTagUpArrival(std::vector<ThrowAnimation>& throws, const PlayResult& result) {
+    if (throws.empty()) return;
+    const int target = throws.back().targetBase;
+    if ((target != 3 && target != 4) || result.tagUpArrival[target - 1] <= 0.0) return;
+    const auto tag = std::find_if(result.tagPlays.begin(), result.tagPlays.end(),
+        [target](const TagPlay& t) { return t.base == target; });
+    if (tag == result.tagPlays.end()) return;
+
+    const double release = throws.front().startTimeOffset;
+    const double drawn = throws.back().startTimeOffset + throws.back().durationSeconds - release;
+    if (drawn <= 0.0 || tag->ballArrivalTime <= release) return;
+    const double scale = (tag->ballArrivalTime - release) / drawn;
+    for (ThrowAnimation& leg : throws) {
+        leg.startTimeOffset = release + (leg.startTimeOffset - release) * scale;
+        leg.durationSeconds *= scale;
+        for (AnimationPoint& point : leg.points) {
+            point.timeSeconds = release + (point.timeSeconds - release) * scale;
+        }
+    }
+}
+
 } // anonymous namespace
 
 std::vector<ThrowAnimation> AnimationPlanBuilder::buildThrowAnimations(
@@ -781,6 +804,7 @@ std::vector<ThrowAnimation> AnimationPlanBuilder::buildThrowAnimations(
                                    nextStart,
                                    ThrowSpeed));
         applyBadThrowVisual(throws.back(), result.throwDecision);
+        matchJudgedTagUpArrival(throws, result);
         return throws;
     }
 
@@ -819,6 +843,7 @@ std::vector<ThrowAnimation> AnimationPlanBuilder::buildThrowAnimations(
         applyBadThrowVisual(throws.back(), result.throwDecision);
     }
 
+    matchJudgedTagUpArrival(throws, result);
     return throws;
 }
 
