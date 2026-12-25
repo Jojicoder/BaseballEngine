@@ -20,6 +20,10 @@ SOURCES := app/main.cpp \
 	src/DraftEngine.cpp \
 	src/ProgressionEngine.cpp \
 	src/Teams.cpp \
+	src/DefenseSetup.cpp \
+	src/FieldingDecisions.cpp \
+	src/RunnerAnimations.cpp \
+	src/Team.cpp \
 	src/ZoneJudge.cpp
 
 .PHONY: all run analysis analysis-run clean
