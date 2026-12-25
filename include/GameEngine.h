@@ -186,6 +186,26 @@ private:
     void refreshDefense(Team& team);
     PlayResult buildPlayResult(const AtBatState& atBat);
     PlayResult applyPlay(const PlayResult& rawResult);
+    // One step of applyPlay() each. batter is the batter's stats row, or nullptr.
+    void creditWalkOffHit(PlayResult& result);
+    void applyStrikeOut(PlayResult& result, PlayerBoxScore* batter);
+    void applyBatterOut(PlayResult& result, PlayerBoxScore* batter);
+    void applyGroundOut(PlayResult& result, PlayerBoxScore* batter);
+    void applyTriplePlay(PlayResult& result, PlayerBoxScore* batter);
+    void applyDoublePlay(PlayResult& result, PlayerBoxScore* batter);
+    void applyForceAtSecond(PlayResult& result, PlayerBoxScore* batter);
+    void applyRoutineGroundOut(PlayResult& result, PlayerBoxScore* batter);
+    void applyFlyOut(PlayResult& result, PlayerBoxScore* batter);
+    bool applySacrificeFly(PlayResult& result, PlayerBoxScore* batter);
+    void tryTagUpFromSecond(PlayResult& result);
+    void applyWalk(PlayResult& result, PlayerBoxScore* batter);
+    void applyHitByPitch(PlayResult& result, PlayerBoxScore* batter);
+    void applyHit(PlayResult& result, PlayerBoxScore* batter, int bases);
+    void applyError(PlayResult& result, PlayerBoxScore* batter);
+    void applySacrificeBunt(PlayResult& result, PlayerBoxScore* batter, const std::string& description);
+    void applyBuntFieldersChoice(PlayResult& result, PlayerBoxScore* batter);
+    void updatePlayAnimation(const std::array<std::optional<std::string>, 3>& basesBeforePlay,
+                             const PlayResult& result);
     Player effectivePitcher() const;
     Player formedBatter(const Player& batter, const Player& pitcher) const;
     MatchupContext matchupContext(const Player& batter, const Player& pitcher) const;

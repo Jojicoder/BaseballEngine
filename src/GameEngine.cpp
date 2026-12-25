@@ -1568,17 +1568,8 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
     PlayResult result = rawResult;
     const auto basesBeforePlay = state_.bases;
 
-    // A walk-off hit is credited only as far as the winning runner needs to go.
-    if (!state_.isTop && state_.inning >= 9 &&
-        (result.type == AtBatResultType::Double || result.type == AtBatResultType::Triple)) {
-        int needed = state_.awayScore - state_.homeScore + 1;
-        for (int i = 2; i >= 0; --i) {
-            if (!state_.bases[i] || --needed != 0) continue;
-            if (i == 2) result.type = AtBatResultType::Single;
-            else if (i == 1) result.type = AtBatResultType::Double;
-            break;
-        }
-    }
+    creditWalkOffHit(result);
+
     const bool onError = result.type == AtBatResultType::Error;
     if (onError) ++missedOuts_;
     responsibility_[result.batterName] = {currentPitcher().name, onError};
@@ -1592,433 +1583,39 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
     }
 
     switch (result.type) {
-        case AtBatResultType::StrikeOut:
-            battingBoxScore().atBats += 1;
-            battingBoxScore().strikeouts += 1;
-            if (batter) { batter->atBats++; batter->strikeouts++; }
-            result.outsRecorded = 1;
-            if (result.droppedThirdStrike) {
-                result.outsRecorded = 0;
-                state_.bases[0] = result.batterName;
-                result.events.push_back("Batter reaches on an uncaught third strike.");
-            } else result.events.push_back("One out recorded.");
-            break;
-
-        case AtBatResultType::GroundOut: {
-            // Error は resolve() が決定済み (FieldingOutcomeType::Error → AtBatResultType::Error)
-            // ここに来るのはクリーンなゴロアウトのみ
-            // Compare the relay via second with the batter's trip to first.
-            const auto& defense = pitchingDefenseAlignment().fielders;
-            const auto& pivot = defense[result.fieldingPoint.x > 0 ? 5 : 3];
-            const auto& glove = defense[std::clamp(result.fielderId, 0, 8)];
-            const double fieldTime = std::clamp(result.fieldingAvailableTime, 0.45, 2.5);
-            const double feed = std::hypot(result.fieldingPoint.x, 127.28 - result.fieldingPoint.y)
-                              / std::max(80.0, glove.armStrength);
-            const double turn = 0.53 - (pivot.fielding - 0.83) * 0.6
-                              + 0.09 * styleNoise(pivot.name + "|pivot");
-            const double relay = fieldTime + feed + 0.5 + turn + 90.0 / std::max(80.0, pivot.armStrength);
-            const double arrival = 4.3 - result.battedBall.batterSpeedNorm * 0.5;
-            const bool force = state_.bases[0] && state_.outs < 2;
-            const double third = std::hypot(result.fieldingPoint.x + 63.64, result.fieldingPoint.y - 63.64);
-            const bool tpEligible = force && state_.outs == 0 && state_.bases[1]
-                && result.fielderId == 4 && third < 31.0
-                && fieldTime + third / 22.0 + turn + 0.34 + 180.0 / 135.0 < arrival
-                && random_.chance(0.023);
-            double runnerTime = 3.65;
-            if (force) runnerTime -= (runnerSpeed(*state_.bases[0]) - 55) * 0.011;
-            const bool dpEligible = force && !tpEligible && fieldTime + feed + 0.5 < runnerTime
-                && random_.chance(std::clamp(0.318 + (arrival - relay - 0.65) * 0.24, 0.02, 0.90));
-
-            battingBoxScore().atBats += 1;
-            if (batter) { batter->atBats++; }
-
-            // フィルダースチョイス: 1塁に走者、2アウト未満、ダブルプレー不成立
-            // (2塁/3塁走者がいても成立しうる — 送球後の連鎖は下で処理する)
-            const bool fcEligible =
-                !dpEligible && !tpEligible
-                && state_.bases[0].has_value()
-                && state_.outs < 2
-                && random_.chance(0.20);
-
-            // MLB Rule 5.08(a): if the inning's third out is recorded on a
-            // force play (any force — batter at 1st included), a run that
-            // crossed the plate on that same play does NOT count, no matter
-            // when the runner touched home relative to the throw.
-            const int outsBeforePlay = state_.outs;
-            auto isInningEndingForce = [&](int outsThisPlay) {
-                return outsBeforePlay + outsThisPlay >= 3;
-            };
-
-            if (tpEligible) {
-                const std::string runnerFromSecond = *state_.bases[1];
-                const std::string runnerFromFirst = *state_.bases[0];
-                state_.bases[1].reset();
-                state_.bases[0].reset();
-                result.outsRecorded = 3;
-                result.runnerOuts.push_back({runnerFromSecond, 2, 3, true});
-                result.runnerOuts.push_back({runnerFromFirst, 1, 2, true});
-                result.runnerOuts.push_back({result.batterName, 0, 1, true});
-                result.throwDecision = {3, false, {3, 2, 1}};
-                result.defensiveDecision.chosenTargetBase = 3;
-                result.defensiveDecision.holdBall = false;
-                result.defensiveDecision.reason = "turn triple play";
-                if (batter) { batter->gidp++; }
-                battingBoxScore().runnerOutsOnBases += 2;
-                result.events.push_back("Ground ball — triple play. Three outs recorded.");
-                // Triple play always ends the inning (3 outs via forces), so
-                // per 5.08(a) any runner still on 3rd never scores. Nothing
-                // further to do — the half-inning is over.
-            } else if (dpEligible) {
-                const std::string runnerFromFirst = *state_.bases[0];
-                state_.bases[0].reset();
-                result.outsRecorded = 2;
-                result.runnerOuts.push_back({runnerFromFirst, 1, 2, true});
-                result.runnerOuts.push_back({result.batterName, 0, 1, true});
-                result.throwDecision = {2, true, {2, 1}}; // fielder→2B, pivot→1B
-                result.defensiveDecision.chosenTargetBase = 2;
-                result.defensiveDecision.holdBall = false;
-                result.defensiveDecision.reason = "turn double play";
-                if (batter) { batter->gidp++; }
-                battingBoxScore().runnerOutsOnBases += 1;
-                result.events.push_back("Ground ball — double play. Two outs recorded.");
-
-                // Cascade: forcing the 1st-base runner to 2nd also forces
-                // anyone ahead of them in an unbroken chain back to 1st.
-                // No RBI is ever credited on a GIDP, run or no run.
-                advanceForcedRunners(result, result.outsRecorded, nullptr,
-                                     " is stranded — the double play ends the inning.",
-                                     " scores, forced home on the double play.");
-            } else if (fcEligible) {
-                // フィルダースチョイス: 守備が2塁へ送球 → 打者が1塁へ
-                const std::string runner1B = *state_.bases[0];
-                state_.bases[0].reset();
-                state_.bases[0] = result.batterName;
-                result.runnerOuts.push_back({runner1B, 1, 2, true});
-                result.outsRecorded = 1;
-                result.throwDecision = {2, false, {2}};
-                result.defensiveDecision.chosenTargetBase = 2;
-                result.defensiveDecision.holdBall = false;
-                result.defensiveDecision.reason = "take force at 2B";
-                result.type = AtBatResultType::FielderChoice;
-                result.events.push_back("Fielder's choice. " + runner1B + " out at second.");
-
-                // Same force cascade as above: the runner put out at 2nd was
-                // also forcing anyone ahead of them to move up.
-                advanceForcedRunners(result, result.outsRecorded, batter,
-                                     " is stranded — the force at second ends the inning.",
-                                     " scores, forced home.");
-            } else {
-                result.outsRecorded = 1;
-                result.runnerOuts.push_back({result.batterName, 0, 1, true});
-                result.throwDecision = {1, false, {1}}; // fielder→1B
-                result.defensiveDecision.chosenTargetBase = 1;
-                result.defensiveDecision.holdBall = false;
-                result.defensiveDecision.reason = "routine out at 1B";
-                result.events.push_back("The defense turns it into an out.");
-
-                // The defense didn't attempt anyone else, but a runner
-                // forced off 1st (because the batter is taking it) still
-                // has to advance — the whole chain moves up automatically.
-                if (state_.bases[0].has_value()) {
-                    const std::string runnerFromFirst = *state_.bases[0];
-                    state_.bases[0].reset();
-                    advanceForcedRunners(result, result.outsRecorded, batter,
-                                         " is stranded — the force at first is the third out.",
-                                         " scores from third, forced home.");
-                    state_.bases[1] = runnerFromFirst;
-                    result.events.push_back(runnerFromFirst + " forced to second.");
-                } else if (state_.bases[2].has_value()) {
-                    // 1st is empty, so 3rd isn't forced — the runner may
-                    // still try to score on a well-placed groundout, at
-                    // their own risk, unless this out ends the inning.
-                    const std::string runnerFromThird = *state_.bases[2];
-                    const double scoreChance = std::clamp(
-                        0.42 + (result.battedBall.estimatedDistance - 120.0) * 0.0015, 0.15, 0.75);
-                    if (!isInningEndingForce(result.outsRecorded) && random_.chance(scoreChance)) {
-                        state_.bases[2].reset();
-                        scoreRunner(result, runnerFromThird);
-                        if (batter) { batter->rbi += 1; }
-                        result.events.push_back(runnerFromThird + " scores from third on the groundout.");
-                    } else {
-                        result.events.push_back(runnerFromThird + " holds at third.");
-                    }
-                } else if (state_.bases[1].has_value()
-                           && !isInningEndingForce(result.outsRecorded)) {
-                    // Only a runner on second, nobody forced: a grounder to the right side
-                    // lets the runner move up to third, one to the left side keeps him
-                    // at second so he is not hung out between bases.
-                    const std::string runnerFromSecond = *state_.bases[1];
-                    const int runnerSpd = runnerSpeed(runnerFromSecond);
-                    const Position fielderPos = static_cast<Position>(result.fielderId);
-                    const bool rightSide = fielderPos == Position::FirstBase
-                                        || fielderPos == Position::SecondBase;
-                    const double moveUpChance = std::clamp(
-                        (rightSide ? 0.45 : 0.06) + (runnerSpd - 55) * 0.004, 0.02, 0.80);
-                    if (random_.chance(moveUpChance)) {
-                        state_.bases[1].reset();
-                        state_.bases[2] = runnerFromSecond;
-                        result.events.push_back(runnerFromSecond + " advances to third on the groundout.");
-                    }
-                }
-            }
-            break;
-        }
-
-        case AtBatResultType::FlyOut: {
-            // Error は resolve() が決定済み — ここはクリーンなフライアウトのみ
-            // 犠牲フライ: 3塁走者あり・0 or 1 アウト・外野フライ (200ft+)
-            {
-                const bool sacFlyEligible =
-                    result.fieldingOutcome == FieldingOutcomeType::Caught
-                    && state_.bases[2].has_value()
-                    && state_.outs < 2
-                    && result.battedBall.estimatedDistance >= 226.0;
-
-                if (sacFlyEligible) {
-                    const std::string runner = *state_.bases[2];
-                    state_.bases[2].reset();
-
-                    const int runnerSpd = runnerSpeed(runner);
-                    // 送球外野手の肩
-                    const double fArm = fielderArmByName(result.fielderName);
-                    const double armPen  = (fArm - 128.0) * 0.006;
-                    const double spdBon  = (runnerSpd - 55) * 0.003;
-                    const double distBon = (result.battedBall.estimatedDistance - 280.0) * 0.0004;
-                    const double pSafe   = std::clamp(0.82 - armPen + spdBon + distBon, 0.55, 0.94);
-
-                    result.outsRecorded = 1;  // 打者は必ずアウト
-                    battingBoxScore().sacFlyAttempts++;    // SFA: 常にカウント
-
-                    TagPlay tag = resolveTagChallenge(runner, 3, 4, runnerSpd,
-                                                      fArm, result, false);
-                    DefensiveDecision decision = chooseDefensiveDecision(
-                        {makeThrowOption(tag, 1.0, 0.10)},
-                        makeDecisionContext(state_, result, 4, 0));
-                    result.defensiveDecision = decision;
-                    const bool runnerAttempts =
-                        runnerAttemptsTimedAdvance(tag, pSafe, 0.06, 0.92, random_);
-                    if (!runnerAttempts) {
-                        state_.bases[2] = runner;
-                        battingBoxScore().atBats += 1;
-                        if (batter) { batter->atBats++; }
-                        result.throwDecision = {0, false, {}};
-                        result.events.push_back("Runner holds at 3B on the fly out.");
-                        break;
-                    }
-
-                    if (!decision.holdBall && decision.chosenTargetBase == 4) {
-                        result.throwDecision = makeDefensiveThrowDecision(result,
-                                                                          decision,
-                                                                          pitchingDefenseAlignment());
-                        applyThrowAccuracy(result, tag, fArm, random_);
-                        result.tagPlays.push_back(tag);
-                    } else {
-                        result.throwDecision = {0, false, {}};
-                    }
-                    const bool runnerSafe = decision.holdBall || tag.runnerSafe;
-
-                    if (runnerSafe) {
-                        // 犠牲フライ成立: AB にカウントしない
-                        scoreRunner(result, runner);
-                        battingBoxScore().sacFlySuccesses++;   // SFS
-                        if (batter) { batter->sacFlies++; batter->rbi += result.runsScored; }
-                        result.events.push_back("Sacrifice fly. Runner tags up and scores.");
-                    } else {
-                        // タッチアップ失敗: 本塁刺殺 (打者 AB カウント)
-                        battingBoxScore().atBats += 1;
-                        if (batter) { batter->atBats++; }
-                        result.outsRecorded = 2;
-                        battingBoxScore().runnerOutsOnBases++;
-                        battingBoxScore().runnersThrownOutAtHome++;
-                        recordThrowOutAtHome(pitchingPlayerStats(), result.fielderName);
-                        result.runnerOuts.push_back({runner, 3, 4, false});
-                        result.events.push_back("Runner thrown out at home trying to tag up!");
-                    }
-                } else {
-                    battingBoxScore().atBats += 1;
-                    if (batter) { batter->atBats++; }
-                    result.outsRecorded = 1;
-                    result.events.push_back("The ball is caught in the air.");
-                }
-
-                // 2塁走者 → 3塁タグアップ (深いフライ・3B空き・まだアウト前)
-                // state_.outs < 2 はタグアップ前 (このアウトでちょうど2アウト目になる可能性も含む)
-                if (!isWalkOffState() && state_.bases[1].has_value()
-                    && !state_.bases[2].has_value()
-                    && result.battedBall.estimatedDistance >= 195.0
-                    && state_.outs < 2
-                    && state_.outs + result.outsRecorded < 3) {
-                    const std::string tagRunner = *state_.bases[1];
-                    const int runnerSpd = runnerSpeed(tagRunner);
-                    const double depthBon = (result.battedBall.estimatedDistance - 195.0) * 0.0025;
-                    const double spdBon2  = (runnerSpd - 55) * 0.004;
-                    const double pTag     = std::clamp(0.38 + depthBon + spdBon2, 0.15, 0.78);
-                    const double fArm = fielderArmByName(result.fielderName);
-                    TagPlay tag = resolveTagChallenge(tagRunner, 2, 3, runnerSpd,
-                                                      fArm, result, false);
-                    DefensiveDecision decision = chooseDefensiveDecision(
-                        {makeThrowOption(tag, 0.20, 0.68)},
-                        makeDecisionContext(state_, result, 3, 0));
-                    result.defensiveDecision = decision;
-                    if (runnerAttemptsTimedAdvance(tag, pTag, 0.03, 0.82, random_)) {
-                        if (!decision.holdBall && decision.chosenTargetBase == 3) {
-                            result.throwDecision = makeDefensiveThrowDecision(result,
-                                                                              decision,
-                                                                              pitchingDefenseAlignment());
-                            applyThrowAccuracy(result, tag, fArm, random_);
-                            result.tagPlays.push_back(tag);
-                        }
-                        state_.bases[1].reset();
-                        if (decision.holdBall || tag.runnerSafe) {
-                            const bool extraBase = !decision.holdBall
-                                && tag.runnerSafe
-                                && badThrowAllowsExtraBase(result, random_);
-                            if (extraBase) {
-                                scoreRunner(result, tagRunner);
-                                result.events.push_back(tagRunner + " scores as the throw gets away!");
-                            } else {
-                                state_.bases[2] = tagRunner;
-                                result.events.push_back(tagRunner + " tags up and advances to 3B.");
-                            }
-                            battingBoxScore().extraBasesTaken++;
-                        } else {
-                            result.outsRecorded += 1;
-                            battingBoxScore().runnerOutsOnBases++;
-                            result.runnerOuts.push_back({tagRunner, 2, 3, false});
-                            result.events.push_back(tagRunner + " is thrown out trying to tag up to 3B.");
-                        }
-                    }
-                }
-            }
-            break;
-        }
-        case AtBatResultType::Walk:
-            battingBoxScore().walks += 1;
-            if (batter) { batter->walks++; }
-            advanceRunnersForWalk(result);
-            if (batter) batter->rbi += result.runsScored;
-            break;
-        case AtBatResultType::HitByPitch:
-            if (batter) batter->hitByPitch++;
-            advanceRunnersForWalk(result);
-            if (batter) batter->rbi += result.runsScored;
-            result.events.push_back(result.batterName + " is hit by a pitch.");
-            break;
-        case AtBatResultType::Single:
-            battingBoxScore().atBats += 1;
-            battingBoxScore().hits += 1;
-            battingBoxScore().totalBases += 1;
-            advanceRunnersForHit(result, 1);
-            if (batter) { batter->atBats++; batter->hits++; batter->totalBases++; batter->rbi += result.runsScored; }
-            break;
-        case AtBatResultType::Double:
-            battingBoxScore().atBats += 1;
-            battingBoxScore().hits += 1;
-            battingBoxScore().totalBases += 2;
-            battingBoxScore().doubles_ += 1;
-            advanceRunnersForHit(result, 2);
-            if (batter) { batter->atBats++; batter->hits++; batter->doubles++; batter->totalBases += 2; batter->rbi += result.runsScored; }
-            break;
-        case AtBatResultType::Triple:
-            battingBoxScore().atBats += 1;
-            battingBoxScore().hits += 1;
-            battingBoxScore().totalBases += 3;
-            advanceRunnersForHit(result, 3);
-            if (batter) { batter->atBats++; batter->hits++; batter->triples++; batter->totalBases += 3; batter->rbi += result.runsScored; }
-            break;
-        case AtBatResultType::HomeRun:
-            battingBoxScore().atBats += 1;
-            battingBoxScore().hits += 1;
-            battingBoxScore().homeRuns += 1;
-            battingBoxScore().totalBases += 4;
-            advanceRunnersForHit(result, 4);
-            if (batter) { batter->atBats++; batter->hits++; batter->homeRuns++; batter->totalBases += 4; batter->rbi += result.runsScored; }
-            break;
-
-        case AtBatResultType::Error:
-            // resolve() が FieldingOutcomeType::Error を返した場合にここへ到達
-            // 打者 AB カウント・出塁 (ヒットにはならない) ・エラー記録
-            battingBoxScore().atBats += 1;
-            pitchingBoxScore().errors += 1;
-            if (batter) { batter->atBats++; batter->reachedOnError++; }
-            result.outsRecorded = 0;  // 打者はアウトでない (走者刺殺は advanceRunnersForError で加算)
-            result.events.push_back("Error! Batter reaches base.");
-            advanceRunnersForError(result);
-            break;
+        case AtBatResultType::StrikeOut:  applyStrikeOut(result, batter); break;
+        case AtBatResultType::GroundOut:  applyGroundOut(result, batter); break;
+        case AtBatResultType::FlyOut:     applyFlyOut(result, batter); break;
+        case AtBatResultType::Walk:       applyWalk(result, batter); break;
+        case AtBatResultType::HitByPitch: applyHitByPitch(result, batter); break;
+        case AtBatResultType::Single:     applyHit(result, batter, 1); break;
+        case AtBatResultType::Double:     applyHit(result, batter, 2); break;
+        case AtBatResultType::Triple:     applyHit(result, batter, 3); break;
+        case AtBatResultType::HomeRun:    applyHit(result, batter, 4); break;
+        case AtBatResultType::Error:      applyError(result, batter); break;
 
         case AtBatResultType::FielderChoice:
-            // フィルダースチョイス: atBats / runnerOuts / throwDecision は GroundOut case で設定済み
-            // ここには来ない (type が途中で書き換わる前に GroundOut case が break する)
-            // 念のため: もし直接来た場合のフォールバック
-            battingBoxScore().atBats += 1;
-            if (batter) { batter->atBats++; }
-            result.outsRecorded = 1;
+            // Not reached: applyGroundOut() sets this type after the switch has been taken.
+            applyBatterOut(result, batter);
             result.events.push_back("Fielder's choice.");
             break;
-
         case AtBatResultType::InfieldFly:
-            // インフィールドフライ: 打者自動アウト、走者は進塁義務なし
-            battingBoxScore().atBats += 1;
-            if (batter) { batter->atBats++; }
-            result.outsRecorded = 1;
-            // events already contains "Infield fly rule." from buildPlayResult
+            // buildPlayResult() already added the "Infield fly rule." event.
+            applyBatterOut(result, batter);
             break;
 
-        case AtBatResultType::SacrificeBunt: {
-            // 犠打: 打者アウト、走者1塁ずつ進塁、AB にカウントしない
-            battingBoxScore().buntSuccesses += 1;
-            result.outsRecorded = 1;
-            battingBoxScore().sacBunts += 1;
-            if (batter) { batter->sacBunts++; }
-            advanceRunnersOnBunt(result, batter);
-            result.runnerOuts.push_back({result.batterName, 0, 1, true});
-            result.throwDecision = {1, false, {1}};
-            result.events.push_back("Sacrifice bunt. Batter out, runners advance.");
+        case AtBatResultType::SacrificeBunt:
+            applySacrificeBunt(result, batter, "Sacrifice bunt. Batter out, runners advance.");
             break;
-        }
-
-        case AtBatResultType::SqueezeBunt: {
-            // スクイズ: 3B走者が生還、打者アウト、AB なし
-            battingBoxScore().buntSuccesses += 1;
-            result.outsRecorded = 1;
-            battingBoxScore().sacBunts += 1;
-            if (batter) { batter->sacBunts++; }
-            advanceRunnersOnBunt(result, batter);
-            result.runnerOuts.push_back({result.batterName, 0, 1, true});
-            result.throwDecision = {1, false, {1}};
-            result.events.push_back("Squeeze bunt! Runner scores.");
+        case AtBatResultType::SqueezeBunt:
+            applySacrificeBunt(result, batter, "Squeeze bunt! Runner scores.");
             break;
-        }
-
         case AtBatResultType::BuntSingle:
-            // バント安打: AB カウント・ヒット記録、走者1塁ずつ進塁
             battingBoxScore().buntSuccesses += 1;
-            battingBoxScore().atBats += 1;
-            battingBoxScore().hits += 1;
-            battingBoxScore().totalBases += 1;
-            advanceRunnersForHit(result, 1);
-            if (batter) { batter->atBats++; batter->hits++; batter->totalBases++; batter->rbi += result.runsScored; }
+            applyHit(result, batter, 1);
             result.throwDecision = {1, false, {1}}; // 1B送球 (バット間に合わず)
             break;
-
-        case AtBatResultType::BuntFielderChoice: {
-            // バントFC: 守備が先の走者を狙う、打者1B出塁
-            battingBoxScore().buntSuccesses += 1;
-            const std::string runner1B = state_.bases[0].has_value()
-                                         ? *state_.bases[0] : "";
-            if (!runner1B.empty()) {
-                state_.bases[0].reset();
-                result.runnerOuts.push_back({runner1B, 1, 2, true});
-                result.events.push_back("Bunt fielder's choice. " + runner1B + " out at second.");
-            }
-            state_.bases[0] = result.batterName;
-            result.outsRecorded = 1;
-            result.throwDecision = {2, false, {2}}; // 2B送球
-            battingBoxScore().atBats += 1;
-            if (batter) { batter->atBats++; }
-            result.events.push_back("Batter reaches on fielder's choice.");
-            break;
-        }
+        case AtBatResultType::BuntFielderChoice: applyBuntFieldersChoice(result, batter); break;
     }
 
     if ((result.type == AtBatResultType::FielderChoice || result.type == AtBatResultType::BuntFielderChoice)
@@ -2036,24 +1633,440 @@ PlayResult GameEngine::applyPlay(const PlayResult& rawResult) {
         mutableHomeBoxScore().runs = state_.homeScore;
     }
 
-    if (latestAnimationPlan_.has_value()) {
-        AnimationPlanBuilder builder;
-        latestAnimationPlan_->runners = buildRunnerAnimationsFromBases(basesBeforePlay, state_, result);
-        for (const RunnerAnimation& runner : latestAnimationPlan_->runners) {
-            latestAnimationPlan_->totalDurationSeconds = std::max(
-                latestAnimationPlan_->totalDurationSeconds,
-                runner.durationSeconds);
-        }
-        latestAnimationPlan_->throws = builder.buildThrowAnimations(result);
-        for (const ThrowAnimation& throwAnimation : latestAnimationPlan_->throws) {
-            latestAnimationPlan_->totalDurationSeconds = std::max(
-                latestAnimationPlan_->totalDurationSeconds,
-                throwAnimation.startTimeOffset + throwAnimation.durationSeconds);
-        }
-        builder.rebuildDerivedTimeline(*latestAnimationPlan_, &result);
-    }
+    updatePlayAnimation(basesBeforePlay, result);
 
     return result;
+}
+
+void GameEngine::creditWalkOffHit(PlayResult& result) {
+    // A walk-off hit is credited only as far as the winning runner needs to go.
+    if (!state_.isTop && state_.inning >= 9 &&
+        (result.type == AtBatResultType::Double || result.type == AtBatResultType::Triple)) {
+        int needed = state_.awayScore - state_.homeScore + 1;
+        for (int i = 2; i >= 0; --i) {
+            if (!state_.bases[i] || --needed != 0) continue;
+            if (i == 2) result.type = AtBatResultType::Single;
+            else if (i == 1) result.type = AtBatResultType::Double;
+            break;
+        }
+    }
+}
+
+void GameEngine::applyStrikeOut(PlayResult& result, PlayerBoxScore* batter) {
+    battingBoxScore().atBats += 1;
+    battingBoxScore().strikeouts += 1;
+    if (batter) { batter->atBats++; batter->strikeouts++; }
+    result.outsRecorded = 1;
+    if (result.droppedThirdStrike) {
+        result.outsRecorded = 0;
+        state_.bases[0] = result.batterName;
+        result.events.push_back("Batter reaches on an uncaught third strike.");
+    } else result.events.push_back("One out recorded.");
+}
+
+void GameEngine::applyBatterOut(PlayResult& result, PlayerBoxScore* batter) {
+    battingBoxScore().atBats += 1;
+    if (batter) { batter->atBats++; }
+    result.outsRecorded = 1;
+}
+
+void GameEngine::applyGroundOut(PlayResult& result, PlayerBoxScore* batter) {
+    // Error は resolve() が決定済み (FieldingOutcomeType::Error → AtBatResultType::Error)
+    // ここに来るのはクリーンなゴロアウトのみ
+    // Compare the relay via second with the batter's trip to first.
+    const auto& defense = pitchingDefenseAlignment().fielders;
+    const auto& pivot = defense[result.fieldingPoint.x > 0 ? 5 : 3];
+    const auto& glove = defense[std::clamp(result.fielderId, 0, 8)];
+    const double fieldTime = std::clamp(result.fieldingAvailableTime, 0.45, 2.5);
+    const double feed = std::hypot(result.fieldingPoint.x, 127.28 - result.fieldingPoint.y)
+                      / std::max(80.0, glove.armStrength);
+    const double turn = 0.53 - (pivot.fielding - 0.83) * 0.6
+                      + 0.09 * styleNoise(pivot.name + "|pivot");
+    const double relay = fieldTime + feed + 0.5 + turn + 90.0 / std::max(80.0, pivot.armStrength);
+    const double arrival = 4.3 - result.battedBall.batterSpeedNorm * 0.5;
+    const bool force = state_.bases[0] && state_.outs < 2;
+    const double third = std::hypot(result.fieldingPoint.x + 63.64, result.fieldingPoint.y - 63.64);
+    const bool tpEligible = force && state_.outs == 0 && state_.bases[1]
+        && result.fielderId == 4 && third < 31.0
+        && fieldTime + third / 22.0 + turn + 0.34 + 180.0 / 135.0 < arrival
+        && random_.chance(0.023);
+    double runnerTime = 3.65;
+    if (force) runnerTime -= (runnerSpeed(*state_.bases[0]) - 55) * 0.011;
+    const bool dpEligible = force && !tpEligible && fieldTime + feed + 0.5 < runnerTime
+        && random_.chance(std::clamp(0.318 + (arrival - relay - 0.65) * 0.24, 0.02, 0.90));
+
+    battingBoxScore().atBats += 1;
+    if (batter) { batter->atBats++; }
+
+    // フィルダースチョイス: 1塁に走者、2アウト未満、ダブルプレー不成立
+    // (2塁/3塁走者がいても成立しうる — 送球後の連鎖は下で処理する)
+    const bool fcEligible =
+        !dpEligible && !tpEligible
+        && state_.bases[0].has_value()
+        && state_.outs < 2
+        && random_.chance(0.20);
+
+    if (tpEligible) {
+        applyTriplePlay(result, batter);
+    } else if (dpEligible) {
+        applyDoublePlay(result, batter);
+    } else if (fcEligible) {
+        applyForceAtSecond(result, batter);
+    } else {
+        applyRoutineGroundOut(result, batter);
+    }
+}
+
+void GameEngine::applyTriplePlay(PlayResult& result, PlayerBoxScore* batter) {
+    const std::string runnerFromSecond = *state_.bases[1];
+    const std::string runnerFromFirst = *state_.bases[0];
+    state_.bases[1].reset();
+    state_.bases[0].reset();
+    result.outsRecorded = 3;
+    result.runnerOuts.push_back({runnerFromSecond, 2, 3, true});
+    result.runnerOuts.push_back({runnerFromFirst, 1, 2, true});
+    result.runnerOuts.push_back({result.batterName, 0, 1, true});
+    result.throwDecision = {3, false, {3, 2, 1}};
+    result.defensiveDecision.chosenTargetBase = 3;
+    result.defensiveDecision.holdBall = false;
+    result.defensiveDecision.reason = "turn triple play";
+    if (batter) { batter->gidp++; }
+    battingBoxScore().runnerOutsOnBases += 2;
+    result.events.push_back("Ground ball — triple play. Three outs recorded.");
+    // Triple play always ends the inning (3 outs via forces), so
+    // per 5.08(a) any runner still on 3rd never scores. Nothing
+    // further to do — the half-inning is over.
+}
+
+void GameEngine::applyDoublePlay(PlayResult& result, PlayerBoxScore* batter) {
+    const std::string runnerFromFirst = *state_.bases[0];
+    state_.bases[0].reset();
+    result.outsRecorded = 2;
+    result.runnerOuts.push_back({runnerFromFirst, 1, 2, true});
+    result.runnerOuts.push_back({result.batterName, 0, 1, true});
+    result.throwDecision = {2, true, {2, 1}}; // fielder→2B, pivot→1B
+    result.defensiveDecision.chosenTargetBase = 2;
+    result.defensiveDecision.holdBall = false;
+    result.defensiveDecision.reason = "turn double play";
+    if (batter) { batter->gidp++; }
+    battingBoxScore().runnerOutsOnBases += 1;
+    result.events.push_back("Ground ball — double play. Two outs recorded.");
+
+    // Cascade: forcing the 1st-base runner to 2nd also forces
+    // anyone ahead of them in an unbroken chain back to 1st.
+    // No RBI is ever credited on a GIDP, run or no run.
+    advanceForcedRunners(result, result.outsRecorded, nullptr,
+                         " is stranded — the double play ends the inning.",
+                         " scores, forced home on the double play.");
+}
+
+void GameEngine::applyForceAtSecond(PlayResult& result, PlayerBoxScore* batter) {
+    // フィルダースチョイス: 守備が2塁へ送球 → 打者が1塁へ
+    const std::string runner1B = *state_.bases[0];
+    state_.bases[0].reset();
+    state_.bases[0] = result.batterName;
+    result.runnerOuts.push_back({runner1B, 1, 2, true});
+    result.outsRecorded = 1;
+    result.throwDecision = {2, false, {2}};
+    result.defensiveDecision.chosenTargetBase = 2;
+    result.defensiveDecision.holdBall = false;
+    result.defensiveDecision.reason = "take force at 2B";
+    result.type = AtBatResultType::FielderChoice;
+    result.events.push_back("Fielder's choice. " + runner1B + " out at second.");
+
+    // Same force cascade as above: the runner put out at 2nd was
+    // also forcing anyone ahead of them to move up.
+    advanceForcedRunners(result, result.outsRecorded, batter,
+                         " is stranded — the force at second ends the inning.",
+                         " scores, forced home.");
+}
+
+void GameEngine::applyRoutineGroundOut(PlayResult& result, PlayerBoxScore* batter) {
+    result.outsRecorded = 1;
+    result.runnerOuts.push_back({result.batterName, 0, 1, true});
+    result.throwDecision = {1, false, {1}}; // fielder→1B
+    result.defensiveDecision.chosenTargetBase = 1;
+    result.defensiveDecision.holdBall = false;
+    result.defensiveDecision.reason = "routine out at 1B";
+    result.events.push_back("The defense turns it into an out.");
+
+    // MLB Rule 5.08(a): no run counts once a force is the third out.
+    const bool inningOver = state_.outs + result.outsRecorded >= 3;
+
+    // The defense didn't attempt anyone else, but a runner
+    // forced off 1st (because the batter is taking it) still
+    // has to advance — the whole chain moves up automatically.
+    if (state_.bases[0].has_value()) {
+        const std::string runnerFromFirst = *state_.bases[0];
+        state_.bases[0].reset();
+        advanceForcedRunners(result, result.outsRecorded, batter,
+                             " is stranded — the force at first is the third out.",
+                             " scores from third, forced home.");
+        state_.bases[1] = runnerFromFirst;
+        result.events.push_back(runnerFromFirst + " forced to second.");
+    } else if (state_.bases[2].has_value()) {
+        // 1st is empty, so 3rd isn't forced — the runner may
+        // still try to score on a well-placed groundout, at
+        // their own risk, unless this out ends the inning.
+        const std::string runnerFromThird = *state_.bases[2];
+        const double scoreChance = std::clamp(
+            0.42 + (result.battedBall.estimatedDistance - 120.0) * 0.0015, 0.15, 0.75);
+        if (!inningOver && random_.chance(scoreChance)) {
+            state_.bases[2].reset();
+            scoreRunner(result, runnerFromThird);
+            if (batter) { batter->rbi += 1; }
+            result.events.push_back(runnerFromThird + " scores from third on the groundout.");
+        } else {
+            result.events.push_back(runnerFromThird + " holds at third.");
+        }
+    } else if (state_.bases[1].has_value()
+               && !inningOver) {
+        // Only a runner on second, nobody forced: a grounder to the right side
+        // lets the runner move up to third, one to the left side keeps him
+        // at second so he is not hung out between bases.
+        const std::string runnerFromSecond = *state_.bases[1];
+        const int runnerSpd = runnerSpeed(runnerFromSecond);
+        const Position fielderPos = static_cast<Position>(result.fielderId);
+        const bool rightSide = fielderPos == Position::FirstBase
+                            || fielderPos == Position::SecondBase;
+        const double moveUpChance = std::clamp(
+            (rightSide ? 0.45 : 0.06) + (runnerSpd - 55) * 0.004, 0.02, 0.80);
+        if (random_.chance(moveUpChance)) {
+            state_.bases[1].reset();
+            state_.bases[2] = runnerFromSecond;
+            result.events.push_back(runnerFromSecond + " advances to third on the groundout.");
+        }
+    }
+}
+
+void GameEngine::applyFlyOut(PlayResult& result, PlayerBoxScore* batter) {
+    // Error は resolve() が決定済み — ここはクリーンなフライアウトのみ
+    // 犠牲フライ: 3塁走者あり・0 or 1 アウト・外野フライ (200ft+)
+    const bool sacFlyEligible =
+        result.fieldingOutcome == FieldingOutcomeType::Caught
+        && state_.bases[2].has_value()
+        && state_.outs < 2
+        && result.battedBall.estimatedDistance >= 226.0;
+
+    if (sacFlyEligible) {
+        // A runner who holds at third ends the play: nobody else tags up.
+        if (!applySacrificeFly(result, batter)) return;
+    } else {
+        battingBoxScore().atBats += 1;
+        if (batter) { batter->atBats++; }
+        result.outsRecorded = 1;
+        result.events.push_back("The ball is caught in the air.");
+    }
+
+    tryTagUpFromSecond(result);
+}
+
+// Returns false when the runner holds at third.
+bool GameEngine::applySacrificeFly(PlayResult& result, PlayerBoxScore* batter) {
+    const std::string runner = *state_.bases[2];
+    state_.bases[2].reset();
+
+    const int runnerSpd = runnerSpeed(runner);
+    // 送球外野手の肩
+    const double fArm = fielderArmByName(result.fielderName);
+    const double armPen  = (fArm - 128.0) * 0.006;
+    const double spdBon  = (runnerSpd - 55) * 0.003;
+    const double distBon = (result.battedBall.estimatedDistance - 280.0) * 0.0004;
+    const double pSafe   = std::clamp(0.82 - armPen + spdBon + distBon, 0.55, 0.94);
+
+    result.outsRecorded = 1;  // 打者は必ずアウト
+    battingBoxScore().sacFlyAttempts++;    // SFA: 常にカウント
+
+    TagPlay tag = resolveTagChallenge(runner, 3, 4, runnerSpd,
+                                      fArm, result, false);
+    DefensiveDecision decision = chooseDefensiveDecision(
+        {makeThrowOption(tag, 1.0, 0.10)},
+        makeDecisionContext(state_, result, 4, 0));
+    result.defensiveDecision = decision;
+    const bool runnerAttempts =
+        runnerAttemptsTimedAdvance(tag, pSafe, 0.06, 0.92, random_);
+    if (!runnerAttempts) {
+        state_.bases[2] = runner;
+        battingBoxScore().atBats += 1;
+        if (batter) { batter->atBats++; }
+        result.throwDecision = {0, false, {}};
+        result.events.push_back("Runner holds at 3B on the fly out.");
+        return false;
+    }
+
+    if (!decision.holdBall && decision.chosenTargetBase == 4) {
+        result.throwDecision = makeDefensiveThrowDecision(result,
+                                                          decision,
+                                                          pitchingDefenseAlignment());
+        applyThrowAccuracy(result, tag, fArm, random_);
+        result.tagPlays.push_back(tag);
+    } else {
+        result.throwDecision = {0, false, {}};
+    }
+    const bool runnerSafe = decision.holdBall || tag.runnerSafe;
+
+    if (runnerSafe) {
+        // 犠牲フライ成立: AB にカウントしない
+        scoreRunner(result, runner);
+        battingBoxScore().sacFlySuccesses++;   // SFS
+        if (batter) { batter->sacFlies++; batter->rbi += result.runsScored; }
+        result.events.push_back("Sacrifice fly. Runner tags up and scores.");
+    } else {
+        // タッチアップ失敗: 本塁刺殺 (打者 AB カウント)
+        battingBoxScore().atBats += 1;
+        if (batter) { batter->atBats++; }
+        result.outsRecorded = 2;
+        battingBoxScore().runnerOutsOnBases++;
+        battingBoxScore().runnersThrownOutAtHome++;
+        recordThrowOutAtHome(pitchingPlayerStats(), result.fielderName);
+        result.runnerOuts.push_back({runner, 3, 4, false});
+        result.events.push_back("Runner thrown out at home trying to tag up!");
+    }
+    return true;
+}
+
+void GameEngine::tryTagUpFromSecond(PlayResult& result) {
+    // 2塁走者 → 3塁タグアップ (深いフライ・3B空き・まだアウト前)
+    // state_.outs < 2 はタグアップ前 (このアウトでちょうど2アウト目になる可能性も含む)
+    const bool canTagUp = !isWalkOffState() && state_.bases[1].has_value()
+          && !state_.bases[2].has_value()
+          && result.battedBall.estimatedDistance >= 195.0
+          && state_.outs < 2
+          && state_.outs + result.outsRecorded < 3;
+    if (!canTagUp) return;
+
+    const std::string tagRunner = *state_.bases[1];
+    const int runnerSpd = runnerSpeed(tagRunner);
+    const double depthBon = (result.battedBall.estimatedDistance - 195.0) * 0.0025;
+    const double spdBon2  = (runnerSpd - 55) * 0.004;
+    const double pTag     = std::clamp(0.38 + depthBon + spdBon2, 0.15, 0.78);
+    const double fArm = fielderArmByName(result.fielderName);
+    TagPlay tag = resolveTagChallenge(tagRunner, 2, 3, runnerSpd,
+                                      fArm, result, false);
+    DefensiveDecision decision = chooseDefensiveDecision(
+        {makeThrowOption(tag, 0.20, 0.68)},
+        makeDecisionContext(state_, result, 3, 0));
+    result.defensiveDecision = decision;
+    if (runnerAttemptsTimedAdvance(tag, pTag, 0.03, 0.82, random_)) {
+        if (!decision.holdBall && decision.chosenTargetBase == 3) {
+            result.throwDecision = makeDefensiveThrowDecision(result,
+                                                              decision,
+                                                              pitchingDefenseAlignment());
+            applyThrowAccuracy(result, tag, fArm, random_);
+            result.tagPlays.push_back(tag);
+        }
+        state_.bases[1].reset();
+        if (decision.holdBall || tag.runnerSafe) {
+            const bool extraBase = !decision.holdBall
+                && tag.runnerSafe
+                && badThrowAllowsExtraBase(result, random_);
+            if (extraBase) {
+                scoreRunner(result, tagRunner);
+                result.events.push_back(tagRunner + " scores as the throw gets away!");
+            } else {
+                state_.bases[2] = tagRunner;
+                result.events.push_back(tagRunner + " tags up and advances to 3B.");
+            }
+            battingBoxScore().extraBasesTaken++;
+        } else {
+            result.outsRecorded += 1;
+            battingBoxScore().runnerOutsOnBases++;
+            result.runnerOuts.push_back({tagRunner, 2, 3, false});
+            result.events.push_back(tagRunner + " is thrown out trying to tag up to 3B.");
+        }
+    }
+}
+
+void GameEngine::applyWalk(PlayResult& result, PlayerBoxScore* batter) {
+    battingBoxScore().walks += 1;
+    if (batter) { batter->walks++; }
+    advanceRunnersForWalk(result);
+    if (batter) batter->rbi += result.runsScored;
+}
+
+void GameEngine::applyHitByPitch(PlayResult& result, PlayerBoxScore* batter) {
+    if (batter) batter->hitByPitch++;
+    advanceRunnersForWalk(result);
+    if (batter) batter->rbi += result.runsScored;
+    result.events.push_back(result.batterName + " is hit by a pitch.");
+}
+
+void GameEngine::applyHit(PlayResult& result, PlayerBoxScore* batter, int bases) {
+    battingBoxScore().atBats += 1;
+    battingBoxScore().hits += 1;
+    battingBoxScore().totalBases += bases;
+    if (bases == 2) battingBoxScore().doubles_ += 1;
+    if (bases == 4) battingBoxScore().homeRuns += 1;
+    advanceRunnersForHit(result, bases);
+    if (!batter) return;
+    batter->atBats++;
+    batter->hits++;
+    batter->totalBases += bases;
+    if (bases == 2) batter->doubles++;
+    if (bases == 3) batter->triples++;
+    if (bases == 4) batter->homeRuns++;
+    batter->rbi += result.runsScored;
+}
+
+void GameEngine::applyError(PlayResult& result, PlayerBoxScore* batter) {
+    // resolve() が FieldingOutcomeType::Error を返した場合にここへ到達
+    // 打者 AB カウント・出塁 (ヒットにはならない) ・エラー記録
+    battingBoxScore().atBats += 1;
+    pitchingBoxScore().errors += 1;
+    if (batter) { batter->atBats++; batter->reachedOnError++; }
+    result.outsRecorded = 0;  // 打者はアウトでない (走者刺殺は advanceRunnersForError で加算)
+    result.events.push_back("Error! Batter reaches base.");
+    advanceRunnersForError(result);
+}
+
+// Sacrifice and squeeze bunts: only the description differs.
+void GameEngine::applySacrificeBunt(PlayResult& result, PlayerBoxScore* batter, const std::string& description) {
+    battingBoxScore().buntSuccesses += 1;
+    result.outsRecorded = 1;
+    battingBoxScore().sacBunts += 1;
+    if (batter) { batter->sacBunts++; }
+    advanceRunnersOnBunt(result, batter);
+    result.runnerOuts.push_back({result.batterName, 0, 1, true});
+    result.throwDecision = {1, false, {1}};
+    result.events.push_back(description);
+}
+
+void GameEngine::applyBuntFieldersChoice(PlayResult& result, PlayerBoxScore* batter) {
+    // バントFC: 守備が先の走者を狙う、打者1B出塁
+    battingBoxScore().buntSuccesses += 1;
+    const std::string runner1B = state_.bases[0].has_value()
+                                 ? *state_.bases[0] : "";
+    if (!runner1B.empty()) {
+        state_.bases[0].reset();
+        result.runnerOuts.push_back({runner1B, 1, 2, true});
+        result.events.push_back("Bunt fielder's choice. " + runner1B + " out at second.");
+    }
+    state_.bases[0] = result.batterName;
+    result.outsRecorded = 1;
+    result.throwDecision = {2, false, {2}}; // 2B送球
+    battingBoxScore().atBats += 1;
+    if (batter) { batter->atBats++; }
+    result.events.push_back("Batter reaches on fielder's choice.");
+}
+
+void GameEngine::updatePlayAnimation(const std::array<std::optional<std::string>, 3>& basesBeforePlay,
+                                     const PlayResult& result) {
+    if (!latestAnimationPlan_.has_value()) return;
+
+    AnimationPlanBuilder builder;
+    latestAnimationPlan_->runners = buildRunnerAnimationsFromBases(basesBeforePlay, state_, result);
+    for (const RunnerAnimation& runner : latestAnimationPlan_->runners) {
+        latestAnimationPlan_->totalDurationSeconds = std::max(
+            latestAnimationPlan_->totalDurationSeconds,
+            runner.durationSeconds);
+    }
+    latestAnimationPlan_->throws = builder.buildThrowAnimations(result);
+    for (const ThrowAnimation& throwAnimation : latestAnimationPlan_->throws) {
+        latestAnimationPlan_->totalDurationSeconds = std::max(
+            latestAnimationPlan_->totalDurationSeconds,
+            throwAnimation.startTimeOffset + throwAnimation.durationSeconds);
+    }
+    builder.rebuildDerivedTimeline(*latestAnimationPlan_, &result);
 }
 
 void GameEngine::advanceRunnersForHit(PlayResult& result, int bases) {
